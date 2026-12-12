@@ -14,7 +14,12 @@ import java.util.function.BooleanSupplier;
 /** Runs in a separate SDK instrumentation APK, never packaged with the launcher. */
 public final class HomeCheck extends Instrumentation {
     MainActivity a;
-    @Override public void onCreate(Bundle b){super.onCreate(b);start();}
+    private boolean screenshots;
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        screenshots=b!=null&&Boolean.parseBoolean(b.getString("screenshots"));
+        start();
+    }
     void progress(String note){Bundle b=new Bundle();b.putString("step",note);sendStatus(1,b);}
     void until(BooleanSupplier test,String what){
         long end=SystemClock.uptimeMillis()+100000;
@@ -60,6 +65,7 @@ public final class HomeCheck extends Instrumentation {
         return null;
     }
     void shot(Activity target,String name)throws Exception{
+        if(!screenshots)return;
         SystemClock.sleep(2400);
         Bitmap bit=Bitmap.createBitmap(target.getWindow().getDecorView().getWidth(),target.getWindow().getDecorView().getHeight(),Bitmap.Config.ARGB_8888);
         CountDownLatch latch=new CountDownLatch(1);AtomicInteger result=new AtomicInteger(-1);
@@ -72,7 +78,6 @@ public final class HomeCheck extends Instrumentation {
                 if(bit.compress(Bitmap.CompressFormat.PNG,100,f))progress(name+" screenshot");
                 else progress(name+" screenshot skipped (encoder)");
             }catch(IOException|SecurityException e){progress(name+" screenshot skipped: "+e);}
-
         }else progress("PixelCopy skipped "+result.get());
     }
     @Override public void onStart(){

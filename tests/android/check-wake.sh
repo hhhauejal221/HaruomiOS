@@ -10,7 +10,7 @@ adb shell -n '
 set -e
 component=jp.haruomi.space/.MainActivity
 top_activity() {
-    dumpsys activity activities | grep -m1 topResumedActivity || true
+    dumpsys activity activities | grep topResumedActivity | head -n 1
 }
 wait_home() {
     n=0
