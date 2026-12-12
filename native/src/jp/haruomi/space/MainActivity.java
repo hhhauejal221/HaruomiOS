@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
     GestureBar handle;
     AlertDialog panel;
     boolean systemBarUp,keyboardUp;
+    private int systemEdge;
     HomeView home;
     SharedPreferences sp;
     boolean wifi,loaded,resumed,prepared;
@@ -106,28 +107,44 @@ public class MainActivity extends Activity {
         controller=new LauncherController(this);
         root=new FrameLayout(this);root.setBackgroundColor(BG);
         home=new HomeView(this);root.addView(home,new FrameLayout.LayoutParams(MATCH,MATCH));
-        handle=new GestureBar(this);root.addView(handle,new FrameLayout.LayoutParams(dp(182),dp(32),Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
-        setContentView(root);controller.attach();
-        if(Build.VERSION.SDK_INT>=30){
-            getWindow().setDecorFitsSystemWindows(false);
-            root.setOnApplyWindowInsetsListener((v,i)->{
+        handle=new GestureBar(this);root.addView(handle,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
+        setContentView(root);
+        if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
+        root.setOnApplyWindowInsetsListener((v,i)->{
+            systemEdge=GestureBar.systemEdge(i);
+            if(Build.VERSION.SDK_INT>=30){
                 int flags=WindowInsets.Type.displayCutout()|WindowInsets.Type.ime();
                 systemBarUp=i.isVisible(WindowInsets.Type.navigationBars());
-                keyboardUp=i.isVisible(WindowInsets.Type.ime());syncBar();
+                keyboardUp=i.isVisible(WindowInsets.Type.ime());
                 if(!flag("full",true))flags|=WindowInsets.Type.navigationBars();
-                Insets in=i.getInsets(flags);v.setPadding(in.left,in.top,in.right,in.bottom);return i;
-            });
-        }
+                Insets in=i.getInsets(flags);v.setPadding(in.left,in.top,in.right,in.bottom);
+            }
+            syncBar();
+            return i;
+        });
         for(String id:get("recent","").split(","))if(!id.isEmpty())recent.add(id);
         track=opt("track",0);bars();getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         home.postDelayed(this::scanApps,1000);
     }
     boolean handleEnabled(){return flag("full",true)&&flag("handle",true);}
+    int handleSpace(){
+        if(!handleEnabled())return 0;
+        FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)handle.getLayoutParams();
+        return p.bottomMargin+p.height;
+    }
     void syncBar(){
+        FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)handle.getLayoutParams();
+        int edge=Math.max(dp(28),systemEdge)+(flag("highBar",false)?dp(24):0);
+        int width=dp(224),height=dp(48);
+        if(p.bottomMargin!=edge||p.width!=width||p.height!=height){
+            p.width=width;p.height=height;p.bottomMargin=edge;
+            handle.setLayoutParams(p);
+            home.invalidate();
+        }
         int wanted=handleEnabled()&&!systemBarUp&&!keyboardUp?View.VISIBLE:View.GONE;
         if(handle.getVisibility()!=wanted)handle.setVisibility(wanted);
         if(page!=null){
-            int bottom=handleEnabled()&&!keyboardUp?dp(32):0;
+            int bottom=keyboardUp?0:handleSpace();
             if(page.getPaddingBottom()!=bottom)page.setPadding(0,0,0,bottom);
         }
     }
@@ -143,10 +160,8 @@ public class MainActivity extends Activity {
     }
     @Override public void onWindowFocusChanged(boolean yes){super.onWindowFocusChanged(yes);if(yes)bars();}
     @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);controller.newIntent(i);}
-    @Override protected void onStart(){super.onStart();controller.start();}
-    @Override protected void onStop(){controller.stop();super.onStop();}
     @Override protected void onResume(){super.onResume();resumed=true;controller.resume();lastMinute=-1;handler.removeCallbacks(ticker);handler.post(ticker);}
-    @Override protected void onPause(){controller.pause();resumed=false;handler.removeCallbacks(ticker);if(playing())mp.pause();super.onPause();}
+    @Override protected void onPause(){resumed=false;handler.removeCallbacks(ticker);if(playing())mp.pause();super.onPause();}
     @Override protected void onDestroy(){controller.detach();dismissPanel();if(mp!=null)mp.release();mp=null;worker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy();}
     @Override public void onConfigurationChanged(Configuration conf){
         super.onConfigurationChanged(conf);scale=getResources().getDisplayMetrics().density;home.clearBackground();bars();
@@ -434,7 +449,7 @@ public class MainActivity extends Activity {
     void brightness(float n){WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=n;getWindow().setAttributes(p);}
     TextView pref(String id,String name,boolean def){
         boolean yes=flag(id,def);return action(name+(yes?"　ON":"　OFF"),yes?WHITE:CARD,()->{
-            sp.edit().putBoolean(id,!yes).apply();if(id.equals("full")||id.equals("handle")){bars();home.invalidate();}int y=scroll.getScrollY();settings();ScrollView updated=scroll;updated.post(()->updated.scrollTo(0,y));
+            sp.edit().putBoolean(id,!yes).apply();if(id.equals("full")||id.equals("handle")||id.equals("highBar")){bars();home.invalidate();}int y=scroll.getScrollY();settings();ScrollView updated=scroll;updated.post(()->updated.scrollTo(0,y));
         });
     }
     void wallpaper(int n){num("wall",n);home.clearBackground();showHome();}
@@ -447,7 +462,8 @@ public class MainActivity extends Activity {
         add(button("ロック画面の設定",this::faceSettings));
         add(pref("full","全画面表示",true));
         if(flag("full",true))add(pref("handle","下のジェスチャーバー",true));
-        add(txt(!flag("full",true)?"端末のナビゲーションバーを使用します。":flag("handle",true)?"下のバーを上にスワイプするとホームに戻ります。長押しで内蔵アプリの履歴、左右に払うと直前の内蔵アプリが開きます。":"内蔵アプリの右上にある家のボタンでホームに戻れます。",14,MID));
+        if(handleEnabled())add(pref("highBar","バーの位置をさらに上げる",false));
+        add(txt(!flag("full",true)?"端末のナビゲーションバーを使用します。":flag("handle",true)?"白いバーをタップするか、バーに指を置いて上にスワイプします。ホームではアプリ一覧が開き、内蔵アプリからはホームに戻ります。画面の端から払うと端末のボタンが一時的に出ることがあります。":"内蔵アプリの右上にある家のボタンでホームに戻れます。",14,MID));
         heading("WALLPAPER");
         LinearLayout line=box(true);
         for(int i=0;i<4;i++){
@@ -481,16 +497,16 @@ public class MainActivity extends Activity {
             choice.setPadding(0,0,0,0);slotView(choices,choice,dp(54));
         }
         add(choices);
-        for(String key:new String[]{"dots","doubleLock","wakeFace","shortcuts"}){
-            String title=key.equals("dots")?"ドット時計":key.equals("doubleLock")?"ホームの余白をダブルタップ":key.equals("wakeFace")?"ホームでの消灯後に表示":"時計とカメラのショートカット";
+        for(String key:new String[]{"dots","doubleLock","shortcuts"}){
+            String title=key.equals("dots")?"ドット時計":key.equals("doubleLock")?"ホームの余白をダブルタップ":"時計とカメラのショートカット";
             boolean on=flag(key,true);
             add(action(title+(on?"　ON":"　OFF"),on?WHITE:CARD,()->{sp.edit().putBoolean(key,!on).apply();faceSettings();}));
         }
-        add(txt("上にスワイプして戻ります。ホーム表示中に消灯した場合は、次にホームが表示されるときにこの画面が開きます。",15,MID));
-        add(txt("端末自体をロックするには電源ボタンを使ってください。端末のロックや本人確認は Android が管理します。",15,MID));
+        add(txt("この時計画面は手動で開きます。中央のボタンをタップするか、画面の中央から上にスワイプして戻ります。",15,MID));
+        add(txt("端末をロックするときは電源ボタンを使います。画面をつけたときのロックと本人確認は Android が管理します。",15,MID));
     }
     void about(){
-        screen("about");heading("HARUOMI OS    /    0.3.0");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        screen("about");heading("HARUOMI OS    /    0.3.1");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
         add(txt("ホームを上にスワイプするとアプリ一覧、下にスワイプするとクイック設定を開きます。",17,WHITE));
         add(txt("ホームのアイコンを長押しして、入れ替えるアプリを選びます。赤いボタンからはすべてのアプリを開けます。",16,WHITE));
         add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));

@@ -33,6 +33,19 @@ public final class HomeCheck extends Instrumentation {
         long t=SystemClock.uptimeMillis()-210;float x=v.getWidth()*.5f,y=v.getHeight()*.65f;
         emit(v,0,x,y,t,t);emit(v,2,x,y-a.dp(55),t,t+105);emit(v,1,x,y-a.dp(120),t,t+210);
     }
+    // Start at the actual white line, going through the root so other views can intercept the touch.
+    void useBar(boolean swipe){
+        float x=a.handle.getLeft()+a.handle.getWidth()*.5f;
+        float y=a.handle.getTop()+a.handle.getHeight()*.5f;
+        long t=SystemClock.uptimeMillis()-210;
+        emit(a.root,MotionEvent.ACTION_DOWN,x,y,t,t);
+        if(swipe)emit(a.root,MotionEvent.ACTION_MOVE,x,y-a.dp(55),t,t+105);
+        emit(a.root,MotionEvent.ACTION_UP,x,swipe?y-a.dp(120):y,t,t+210);
+    }
+    boolean barReady(){
+        return a.handle.isShown()&&a.handle.getHeight()==a.dp(48)&&!a.handle.isLayoutRequested()
+            &&a.root.getHeight()-a.handle.getBottom()>=Math.max(a.dp(28),GestureBar.systemEdge(a.root.getRootWindowInsets()));
+    }
     void doubleTap(View v){
         long t=SystemClock.uptimeMillis()-220;float x=v.getWidth()*.5f,y=v.getHeight()*.46f;
         emit(v,0,x,y,t,t);emit(v,1,x,y,t,t+30);
@@ -52,10 +65,14 @@ public final class HomeCheck extends Instrumentation {
         CountDownLatch latch=new CountDownLatch(1);AtomicInteger result=new AtomicInteger(-1);
         runOnMainSync(()->PixelCopy.request(target.getWindow(),bit,n->{result.set(n);latch.countDown();},new Handler(Looper.getMainLooper())));
         if(latch.await(25,TimeUnit.SECONDS)&&result.get()==PixelCopy.SUCCESS){
-            try(FileOutputStream f=new FileOutputStream(new File(a.getExternalFilesDir(null),name+".png"))){
-                bit.compress(Bitmap.CompressFormat.PNG,100,f);
-            }
-            progress(name+" screenshot");
+            // Screenshots are optional. Removable storage can be unavailable during emulator boot.
+            File dir=a.getExternalFilesDir(null);
+            if(dir==null){progress(name+" screenshot skipped (storage not mounted)");return;}
+            try(FileOutputStream f=new FileOutputStream(new File(dir,name+".png"))){
+                if(bit.compress(Bitmap.CompressFormat.PNG,100,f))progress(name+" screenshot");
+                else progress(name+" screenshot skipped (encoder)");
+            }catch(IOException|SecurityException e){progress(name+" screenshot skipped: "+e);}
+
         }else progress("PixelCopy skipped "+result.get());
     }
     @Override public void onStart(){
@@ -63,14 +80,29 @@ public final class HomeCheck extends Instrumentation {
         try{
             Intent i=Intent.makeMainActivity(new ComponentName(getTargetContext(),MainActivity.class));
             a=(MainActivity)startActivitySync(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            until(()->a.resumed&&a.loaded&&a.home.getWidth()>0,"Home and Android apps loaded");
-            until(()->a.handle.isShown(),"Bottom bar visible");
+            until(()->a.resumed&&a.loaded&&a.home.readyForInput(),"Home and Android apps loaded");
+            until(this::barReady,"Bottom bar above system gestures");
+            progress("Bar center at "+(a.handle.getLeft()+a.handle.getWidth()/2)+", "+(a.handle.getTop()+a.handle.getHeight()/2));
+            int baseTop=a.handle.getTop();
+            boolean originalHigh=a.flag("highBar",false);
+            try{
+                runOnMainSync(()->{a.sp.edit().putBoolean("highBar",!originalHigh).apply();a.syncBar();});
+                until(()->barReady()&&a.handle.getTop()==baseTop+(originalHigh?a.dp(24):-a.dp(24)),"Extra lift");
+            }finally{
+                runOnMainSync(()->{a.sp.edit().putBoolean("highBar",originalHigh).apply();a.syncBar();});
+            }
+            until(()->barReady()&&a.handle.getTop()==baseTop,"Bar height restored");
             shot(a,"Home");
             runOnMainSync(()->a.open("settings"));
             until(()->a.current.equals("settings")&&a.page.getWidth()>0,"Settings visible");
             shot(a,"Settings");
-            runOnMainSync(()->swipe(a.handle));
-            until(()->a.current.isEmpty()&&a.home.isShown(),"Swipe bar to home");
+            until(()->barReady()&&a.page.getPaddingBottom()==a.handleSpace(),"Settings clear of bar");
+            runOnMainSync(()->useBar(true));
+            until(()->a.current.isEmpty()&&a.home.isShown()&&barReady(),"Swipe bar to home");
+            runOnMainSync(()->useBar(false));
+            until(()->a.current.equals("drawer")&&a.page.getWidth()>0&&barReady(),"Tap bar for app drawer");
+            runOnMainSync(()->useBar(false));
+            until(()->a.current.isEmpty()&&a.home.isShown()&&a.resumed,"Tap bar to home");
             ActivityMonitor m=addMonitor(LockActivity.class.getName(),null,false);
             runOnMainSync(()->doubleTap(a.home));
             Activity lock=waitForMonitorWithTimeout(m,75000);

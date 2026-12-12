@@ -10,15 +10,13 @@ import android.provider.Settings;
 final class LauncherController {
     static final int HOME_REQUEST=80, FACE_REQUEST=81;
     private final MainActivity a;
-    private final PowerManager power;
     private final LauncherApps apps;
-    private boolean registered, watching, visible, showingClock, pending, fromHome;
+    private boolean watching, showingClock, fromHome;
     boolean active;
     private final Runnable reload;
 
     LauncherController(MainActivity activity) {
         a=activity;
-        power=a.getSystemService(PowerManager.class);
         apps=a.getSystemService(LauncherApps.class);
         reload=a::scanApps;
         fromHome=isHomeIntent(a.getIntent());
@@ -80,11 +78,10 @@ final class LauncherController {
     void newIntent(Intent i){
         fromHome=isHomeIntent(i);
         if(fromHome){
-            if(!pending)showingClock=false;
+            showingClock=false;
             a.dismissPanel();a.showHome();
         }
     }
-    void start(){visible=true;}
     void resume(){
         boolean was=active;
         active=ownsHome();
@@ -95,36 +92,14 @@ final class LauncherController {
             a.bars();
         }
         if(!watching&&apps!=null)try{apps.registerCallback(callback,a.handler);watching=true;}catch(RuntimeException ignored){}
-        maybeShow();
     }
-    private boolean canShow(){
-        return visible&&!showingClock&&a.current.isEmpty()&&a.flag("wakeFace",true);
-    }
-    private void rememberScreenOff(){
-        if(canShow())pending=true;
-    }
-    void pause(){
-        if(power!=null&&!power.isInteractive())rememberScreenOff();
-    }
-    void stop(){pause();visible=false;}
-    void maybeShow(){
-        if(!pending||!a.resumed||!visible||power!=null&&!power.isInteractive())return;
-        pending=false;
-        if(canShow())showLock();
-    }
+    // Only called by explicit user actions. Waking or unlocking never starts a second screen.
     void showLock(){
-        if(showingClock||a.isFinishing()||a.isDestroyed())return;
-        pending=false;showingClock=true;
+        if(!a.resumed||showingClock||a.isFinishing()||a.isDestroyed())return;
+        showingClock=true;
         try{a.startActivityForResult(new Intent(a,LockActivity.class),FACE_REQUEST);}
         catch(RuntimeException ex){showingClock=false;a.notice("ロック画面を開けませんでした");}
     }
-    // No background launch. Only remember a display transition while Home is visible.
-    private final BroadcastReceiver display=new BroadcastReceiver(){
-        @Override public void onReceive(Context c,Intent i){
-            if(Intent.ACTION_SCREEN_OFF.equals(i.getAction()))rememberScreenOff();
-            else maybeShow();
-        }
-    };
     private void changed(){
         if(a.isDestroyed())return;
         a.iconCache.evictAll();
@@ -138,18 +113,8 @@ final class LauncherController {
         public void onPackagesAvailable(String[] names,UserHandle u,boolean replacing){changed();}
         public void onPackagesUnavailable(String[] names,UserHandle u,boolean replacing){changed();}
     };
-    void attach(){
-        IntentFilter f=new IntentFilter(Intent.ACTION_SCREEN_OFF);
-        f.addAction(Intent.ACTION_SCREEN_ON);f.addAction(Intent.ACTION_USER_PRESENT);
-        try{
-            if(Build.VERSION.SDK_INT>=33)a.registerReceiver(display,f,Context.RECEIVER_NOT_EXPORTED);
-            else a.registerReceiver(display,f);
-            registered=true;
-        }catch(RuntimeException ignored){}
-    }
     void detach(){
         if(watching)try{apps.unregisterCallback(callback);}catch(RuntimeException ignored){}
-        if(registered)try{a.unregisterReceiver(display);}catch(RuntimeException ignored){}
         a.handler.removeCallbacks(reload);
     }
 }

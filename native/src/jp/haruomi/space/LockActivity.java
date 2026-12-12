@@ -7,24 +7,25 @@ import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.os.*;
 import android.view.*;
-import android.widget.Toast;
 
-/**
- * Lockscreen artwork lives in its own non-exported activity. Only this activity may be
- * visible over Keyguard, without access to the launcher's photos, notes or notifications.
- */
+/** A manual clock preview. Android alone owns screen wake and authentication. */
 public final class LockActivity extends Activity {
     private LockFace face;
-    private boolean awaiting;
+    private boolean full;
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
-        face=new LockFace(this,getSharedPreferences("haruomi",MODE_PRIVATE));
+        android.content.SharedPreferences prefs=getSharedPreferences("haruomi",MODE_PRIVATE);
+        full=prefs.getBoolean("full",true);
+        face=new LockFace(this,prefs);
         setContentView(face);
         if(Build.VERSION.SDK_INT>=30){
             getWindow().setDecorFitsSystemWindows(false);
             face.setOnApplyWindowInsetsListener((v,insets)->{
-                Insets edge=insets.getInsets(WindowInsets.Type.displayCutout());
-                v.setPadding(edge.left,edge.top,edge.right,edge.bottom);
+                int mask=WindowInsets.Type.displayCutout();
+                if(!full)mask|=WindowInsets.Type.navigationBars();
+                Insets edge=insets.getInsets(mask);
+                int pad=full?Math.max(edge.bottom,GestureBar.systemEdge(insets)):edge.bottom;
+                v.setPadding(edge.left,edge.top,edge.right,pad);
                 return insets;
             });
         }
@@ -35,41 +36,36 @@ public final class LockActivity extends Activity {
             WindowInsetsController c=getWindow().getInsetsController();
             if(c!=null){
                 c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                c.hide(WindowInsets.Type.systemBars());
+                c.hide(full?WindowInsets.Type.systemBars():WindowInsets.Type.statusBars());
             }
         }else getWindow().getDecorView().setSystemUiVisibility(
-            View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|(full?View.SYSTEM_UI_FLAG_HIDE_NAVIGATION:0));
     }
     @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);face.requestLayout();face.invalidate();bars();}
     @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused)bars();}
-    @Override protected void onResume(){super.onResume();face.start();}
-    @Override protected void onPause(){face.stop();super.onPause();}
-    @Override public void onBackPressed(){
-        // Returning to Android is always possible. MainActivity cannot appear over Keyguard.
-        setResult(RESULT_CANCELED);finish();
+    private boolean unavailable(){
+        PowerManager power=getSystemService(PowerManager.class);
+        KeyguardManager guard=getSystemService(KeyguardManager.class);
+        return power==null||!power.isInteractive()||guard==null||guard.isKeyguardLocked();
     }
-    private void complete(String shortcut){
-        if(isDestroyed()||isFinishing())return;
-        setResult(RESULT_OK,new Intent().putExtra("shortcut",shortcut));finish();
+    @Override protected void onResume(){
+        super.onResume();
+        if(unavailable()){finish();return;}
+        face.start();
+    }
+    @Override protected void onPause(){
+        face.stop();
+        if(!isFinishing()&&unavailable())finish();
+        super.onPause();
+    }
+    @Override protected void onStop(){
+        // Also close if the display turned off after onPause or this task went to the background.
+        if(!isFinishing()&&!isChangingConfigurations())finish();
+        super.onStop();
     }
     void leave(String shortcut){
-        if(awaiting||isFinishing())return;
-        KeyguardManager km=getSystemService(KeyguardManager.class);
-        if(km==null){onBackPressed();return;}
-        if(!km.isKeyguardLocked()){complete(shortcut);return;}
-        awaiting=true;
-        try{
-            km.requestDismissKeyguard(this,new KeyguardManager.KeyguardDismissCallback(){
-                @Override public void onDismissSucceeded(){complete(shortcut);}
-                @Override public void onDismissCancelled(){awaiting=false;face.reset();}
-                @Override public void onDismissError(){fallback();}
-            });
-        }catch(RuntimeException unavailable){fallback();}
-    }
-    private void fallback(){
-        if(isFinishing()||isDestroyed())return;
-        awaiting=false;
-        Toast.makeText(this,"Android のロック画面で解除してください",Toast.LENGTH_SHORT).show();
-        onBackPressed();
+        if(isDestroyed()||isFinishing())return;
+        if(!unavailable())setResult(RESULT_OK,new Intent().putExtra("shortcut",shortcut));
+        finish();
     }
 }

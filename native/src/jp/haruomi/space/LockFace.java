@@ -8,7 +8,7 @@ import java.io.*;
 import java.util.*;
 import org.json.*;
 
-/** No private widgets are drawn on the display facing the keyguard. */
+/** Decorative clock shown by a manual action in HaruomiOS. */
 final class LockFace extends View {
     private static final int BASE=0xff09090b, WHITE=0xfffafafa, RED=0xffff4137;
     private static final String[] DAYS={"日","月","火","水","木","金","土"};
@@ -16,7 +16,7 @@ final class LockFace extends View {
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final LockActivity owner;
     private final int style;
-    private final boolean useDots,buttons,handle,vibrate,motion;
+    private final boolean useDots,buttons,vibrate,motion;
     private final HashMap<Character,int[]> font=new HashMap<>();
     private final RectF unlock=new RectF(),clockButton=new RectF(),cameraButton=new RectF();
     private final ColorMatrixColorFilter silver;
@@ -48,7 +48,6 @@ final class LockFace extends View {
         super(a);owner=a;
         style=pref.getInt("faceStyle",0);
         useDots=pref.getBoolean("dots",true);buttons=pref.getBoolean("shortcuts",true);
-        handle=pref.getBoolean("handle",true)&&pref.getBoolean("full",true);
         vibrate=pref.getBoolean("vibrate",true);motion=pref.getBoolean("motion",true);
         ColorMatrix m=new ColorMatrix();m.setSaturation(0);
         m.postConcat(new ColorMatrix(new float[]{1.44f,0,0,0,-4,0,1.44f,0,0,-4,0,0,1.44f,0,-4,0,0,0,1,0}));
@@ -176,10 +175,6 @@ final class LockFace extends View {
             c.drawCircle(xc,y+side*.02f,side*.17f,p);
             c.drawLine(xc-side*.147f,y-side*.398f,xc+side*.147f,y-side*.398f,p);
         }
-        if(handle){
-            float r=dp(2),len=Math.min(w*.16f,dp(55));color(0xdfffffff);
-            c.drawRoundRect(w*.5f-len,h-dp(12)-r,w*.5f+len,h-dp(12)+r,r,r,p);
-        }
     }
     @Override protected void onDraw(Canvas c){
         density=getResources().getDisplayMetrics().density;
@@ -191,7 +186,7 @@ final class LockFace extends View {
         String date=(now.get(Calendar.MONTH)+1)+"月"+now.get(Calendar.DAY_OF_MONTH)+"日   "+DAYS[now.get(Calendar.DAY_OF_WEEK)-1]+"曜日";
         brand(c);
         float r=Math.min(dp(30),Math.min(h*.069f,w*.069f));
-        float barY=h-Math.max(h*.122f,dp(handle?31:22)+r);
+        float barY=h-Math.max(h*.122f,dp(32)+r);
         float top=Math.max(h*.124f,dp(49)),bottom=barY-r-Math.min(dp(23),h*.03f);
         float available=bottom-top,center=(top+bottom)*.5f;
         float fs=Math.min(dp(22),Math.min(h*.034f,w*.043f));

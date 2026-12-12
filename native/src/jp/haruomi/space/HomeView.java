@@ -83,6 +83,7 @@ final class HomeView extends View {
     }
     private int backgroundRequest;
     private boolean ready;
+    boolean readyForInput(){return ready&&!hits.isEmpty();}
     void clearBackground(){u=getResources().getDisplayMetrics().density;source="";backgroundRequest++;invalidate();}
     private void loadBackground(int request,String file,int mode,String photo,boolean sample){
         if(a.worker.isShutdown()||request!=backgroundRequest)return;
@@ -286,7 +287,10 @@ final class HomeView extends View {
         now=Calendar.getInstance();dow=day[now.get(Calendar.DAY_OF_WEEK)-1];
         String clock=String.format(Locale.US,"%02d:%02d",now.get(Calendar.HOUR_OF_DAY),now.get(Calendar.MINUTE));
         String date=(now.get(Calendar.MONTH)+1)+"月"+now.get(Calendar.DAY_OF_MONTH)+"日";
+        // Keep the wallpaper full bleed. Lay out controls only above the handle's touch area.
         boolean portrait=w/h<=1.1f;
+        h-=Math.max(h*.042f,Math.max(a.handleSpace(),10*u));
+        if(h<1)return;
         float bar=Math.min(Math.max(h*.029f,18*u),31*u),side=w*.027f;
         rectPaint(RED);c.drawCircle(side+5*u,bar,3.7f*u,p);
         float brand=Math.min(105*u,w*.287f);
@@ -297,18 +301,18 @@ final class HomeView extends View {
         pic(c,"down",w-side-9*u,bar,16*u,true);
         if(a.wifi)pic(c,"radio",w-side-82*u,bar,17*u,true);
         hit("quick",w-side-115*u,0,side+115*u,bar*2.2f);
-        float left=w*(portrait?.055f:.075f),ts=portrait?w*.428f:Math.min(w*.32f,h*.464f);
+        float left=w*(portrait?.055f:.075f),ts=portrait?Math.min(w*.428f,h*.50f):Math.min(w*.32f,h*.464f);
         float y0=Math.max(bar*2.25f,h*.117f);
         matrix(c,clock,left,y0,ts,false);
         float fs=Math.min(u*23,Math.max(u*13,Math.min(w*.037f,h*.026f)));
         label(c,dow,left,y0+ts*.319f+1.58f*fs,fs,RED,false,true);
         label(c,date,left+fs*2.78f,y0+ts*.319f+1.58f*fs,fs,WHITE,false,false);
         hit("clock",left-u*6,y0-u*6,ts+12*u,ts*.319f+2*fs+u*12);
-        float pw=portrait?w*.408f:Math.min(w*.30f,h*.42f);
+        float pw=portrait?Math.min(w*.408f,h*.46f):Math.min(w*.30f,h*.42f);
         player(c,w-left,y0+.011f*h,pw);
         float dd=portrait?Math.min(Math.min(.138f*w,.077f*h),76*u):Math.min(Math.min(.065f*w,h*.087f),78*u);
         float dw=portrait?Math.min(w*.91f,dd*7.2f):Math.min(w*.62f,dd*9);
-        float bottom=h-Math.max(h*.042f,a.handleEnabled()?32*u:10*u),dh=dd*1.42f,cy=bottom-dh*.5f;
+        float bottom=h,dh=dd*1.42f,cy=bottom-dh*.5f;
         glass(c,new RectF((w-dw)/2,bottom-dh,(w+dw)/2,bottom),dh/2);
         float pitch=(dw-1.59f*dd)/4;
         for(int i=0;i<5;i++)item(c,dock[i]<0?"drawer":a.slot(dock[i]),dock[i],w/2+(i-2)*pitch,cy,dd,false,pitch);

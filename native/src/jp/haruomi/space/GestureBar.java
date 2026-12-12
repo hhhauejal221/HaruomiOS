@@ -2,6 +2,7 @@ package jp.haruomi.space;
 
 import android.graphics.*;
 import android.view.*;
+import android.os.Build;
 
 /** A launcher-local gesture area. It never intercepts Android system gestures in other apps. */
 final class GestureBar extends View {
@@ -13,18 +14,27 @@ final class GestureBar extends View {
     private final Runnable hold;
     GestureBar(MainActivity activity){
         super(activity);a=activity;slop=ViewConfiguration.get(a).getScaledTouchSlop();
-        setContentDescription("ホーム。上にスワイプでホーム、長押しで内蔵アプリの履歴");
+        setContentDescription("タップか上にスワイプでホームへ。ホームではアプリ一覧。長押しで内蔵アプリの履歴");
         setClickable(true);setFocusable(true);setLongClickable(true);
-        setOnClickListener(v->goHome(false));
+        setOnClickListener(v->navigate());
         setOnLongClickListener(v->{a.tap();a.parentPage="";a.open("history");return true;});
         hold=()->{if(tracking){held=true;performLongClick();}};
     }
-    private void goHome(boolean swipe){
+    // Use the hidden bar's stable size as well, so a transient reveal won't move the dock.
+    static int systemEdge(WindowInsets insets){
+        if(Build.VERSION.SDK_INT>=30){
+            int mask=WindowInsets.Type.mandatorySystemGestures()|WindowInsets.Type.systemGestures()
+                |WindowInsets.Type.navigationBars();
+            return insets.getInsetsIgnoringVisibility(mask).bottom;
+        }
+        return Math.max(insets.getStableInsetBottom(),insets.getSystemGestureInsets().bottom);
+    }
+    private void navigate(){
         a.tap();
-        if(swipe&&a.current.isEmpty())a.open("drawer");else a.showHome();
+        if(a.current.isEmpty())a.open("drawer");else a.showHome();
     }
     @Override protected void onDraw(Canvas c){
-        float cx=getWidth()/2f,cy=getHeight()-a.dp(12);
+        float cx=getWidth()/2f,cy=getHeight()/2f;
         float len=Math.min(getWidth()*.70f,a.dp(isPressed()?122:110))*.5f;
         float r=a.dp(isPressed()?3:2);
         paint.setColor(0x48000000);c.drawRoundRect(cx-len-1,cy-r-1,cx+len+1,cy+r+2,r+1,r+1,paint);
@@ -48,7 +58,7 @@ final class GestureBar extends View {
             case MotionEvent.ACTION_UP:
                 reset();setTranslationX(0);
                 if(held)break;
-                if(-dy>a.dp(23)&&Math.abs(dy)>Math.abs(dx)){goHome(true);break;}
+                if(-dy>a.dp(23)&&Math.abs(dy)>Math.abs(dx)){navigate();break;}
                 if(Math.abs(dx)>a.dp(40)&&Math.abs(dx)>Math.abs(dy)){
                     for(String k:new java.util.ArrayList<>(a.recent)){
                         if(!k.equals(a.current)){a.tap();a.parentPage="";a.open(k);return true;}
