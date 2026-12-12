@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
+<meta name="theme-color" content="#101011">
+<title>HaruomiOS</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<img alt="" id="bg">
+<div id="vignette"></div>
+<div id="home">
+  <div id="widgets">
+    <button id="now" data-open="clock" aria-label="時計">
+      <div class="matrix" id="time"></div>
+      <div id="date"></div>
+    </button>
+    <section id="player" class="liquid">
+      <button data-open="music" class="record" aria-label="ミュージックを開く"><span class="vinyl"></span></button>
+      <div class="playerRight"><button class="track" data-open="music"></button>
+        <div class="transport"><button data-do="prev" aria-label="前の曲"></button><button data-do="play" aria-label="再生・一時停止"></button><button data-do="next" aria-label="次の曲"></button></div>
+      </div>
+    </section>
+  </div>
+  <div id="shortcuts"></div>
+  <div id="dock" class="liquid"></div>
+</div>
+<div id="window" hidden>
+  <header><button class="round" data-do="back" aria-label="戻る"></button><h1></h1><button class="round" data-do="home" aria-label="ホーム"></button></header>
+  <main></main>
+</div>
+<div id="status">
+  <button id="brand" data-do="about" aria-label="HaruomiOSについて"></button>
+  <button id="live" data-open="clock" hidden></button>
+  <button id="system" data-do="shade" aria-label="クイック設定"></button>
+</div>
+<div id="scrim" hidden><aside id="shade" class="liquid"></aside></div>
+<div id="standby" hidden>
+  <div class="matrix" id="sleepTime"></div>
+  <div id="sleepDate"></div>
+  <button class="wake" data-do="wake">タップしてホームへ</button>
+</div>
+<div id="dialog" hidden></div>
+<div id="toast" role="status"></div>
+<input id="sounds" type="file" accept="audio/*" multiple hidden>
+<input id="photos" type="file" accept="image/*" multiple hidden>
+<audio id="music" preload="none" playsinline></audio>
+<script src="graphics.js"></script>
+<script src="apps.js"></script>
+<script src="shell.js"></script>
+</body></html>

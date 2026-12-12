@@ -1,0 +1,785 @@
+package jp.haruomi.space;
+
+import android.app.*;
+import android.content.*;
+import android.content.pm.*;
+import android.content.res.*;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.media.*;
+import android.net.*;
+import android.os.*;
+import android.provider.*;
+import android.text.*;
+import android.view.*;
+import android.view.inputmethod.*;
+import android.widget.*;
+import org.json.*;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Entirely local Android UI. External apps are launched using their exported launcher intents. */
+public class MainActivity extends Activity {
+    static final int BG=0xff111112,WHITE=0xfff7f7f6,RED=0xffff4037,CARD=0xff252527,MID=0xffb6b6ba;
+    static final String[] keys={"clock","cal","gallery","calc","notes","music","dot","settings","web","camera","todo","history","drawer","quick","about"};
+    static final String[] titles={"時計","カレンダー","写真","電卓","メモ","ミュージック","ドット絵","設定","ウェブ検索","カメラ","ToDo","最近使ったアプリ","アプリ一覧","クイック設定","HaruomiOS について"};
+    static final int MATCH=-1,WRAP=-2;
+    final Handler handler=new Handler(Looper.getMainLooper());
+    final ExecutorService worker=Executors.newSingleThreadExecutor();
+    final ConcurrentMap<String,Bitmap> art=new ConcurrentHashMap<>();
+    final Map<String,Drawable> pinned=new HashMap<>();
+    final android.util.LruCache<ComponentName,Drawable.ConstantState> iconCache=new android.util.LruCache<>(60);
+    volatile int listing;
+    void leaveList(){listing++;results=null;filter=null;}
+    final class AppImage extends ImageView {
+        final ComponentName target;
+        final int version;
+        boolean requested;
+        AppImage(ComponentName item){
+            super(MainActivity.this);
+            target=item;version=listing;
+            setImageBitmap(icon("drawer",true));
+        }
+        @Override protected void onDraw(Canvas canvas){
+            super.onDraw(canvas);
+            if(requested||target==null||worker.isShutdown()||version!=listing)return;
+            requested=true;
+            Drawable.ConstantState saved=iconCache.get(target);
+            if(saved!=null){post(()->setImageDrawable(saved.newDrawable(getResources())));return;}
+            // Queue icon I/O only when Android first draws the visible row.
+            worker.execute(()->{
+                if(version!=listing)return;
+                try{
+                    Drawable icon=getPackageManager().getActivityIcon(target);
+                    handler.post(()->{
+                        if(isDestroyed()||version!=listing)return;
+                        if(icon.getConstantState()!=null)iconCache.put(target,icon.getConstantState());
+                        setImageDrawable(icon);
+                    });
+                }catch(Exception ignored){}
+            });
+        }
+    }
+
+    final Map<String,String> labels=new HashMap<>();
+    final ArrayList<String> recent=new ArrayList<>();
+    final ArrayList<String> musicNames=new ArrayList<>(Arrays.asList("Orbit","Dusk"));
+    final ArrayList<Uri> tracks=new ArrayList<>(Arrays.asList(null,null));
+    final Map<String,ComponentName> launchers=new LinkedHashMap<>();
+    static final String[] defaults={"clock","cal","gallery","calc","notes","music","dot","settings","web","camera","todo","history"};
+    FrameLayout root;
+    LauncherController controller;
+    GestureBar handle;
+    AlertDialog panel;
+    boolean systemBarUp,keyboardUp;
+    HomeView home;
+    SharedPreferences sp;
+    boolean wifi,loaded,resumed,prepared;
+    int battery=-1,select=-1,track,tab=0,preset=300;
+    float scale;
+    String current="",parentPage="";
+    LinearLayout page,body;
+    ScrollView scroll;
+    MediaPlayer mp;
+    long timerEnd=0,timerLeft=300,swStart=0,swBase=0;
+    TextView timerDisplay,startButton,playLabel,elapsed;
+    SeekBar position;
+    int lastMinute=-1;
+    final Calendar selected=Calendar.getInstance();
+    final Runnable ticker=new Runnable(){
+        @Override public void run(){
+            long t=SystemClock.elapsedRealtime();
+            if(timerEnd!=0){timerLeft=Math.max(0,(timerEnd-t+999)/1000);if(timerLeft==0){
+                timerEnd=0;notice("タイマーが終了しました");
+                try{ToneGenerator tone=new ToneGenerator(AudioManager.STREAM_MUSIC,60);tone.startTone(ToneGenerator.TONE_PROP_BEEP2,460);handler.postDelayed(tone::release,750);}catch(Exception ignored){}
+            }}
+            if(current.equals("clock")&&timerDisplay!=null)updateClock();
+            if(current.equals("music"))updateAudio();
+            int min=Calendar.getInstance().get(Calendar.MINUTE);
+            if(min!=lastMinute){lastMinute=min;refreshStatus();home.invalidate();}
+            handler.postDelayed(this,tab==1&&current.equals("clock")&&swStart!=0?90:500);
+        }
+    };
+    @Override protected void onCreate(Bundle s){
+        super.onCreate(s);scale=getResources().getDisplayMetrics().density;sp=getSharedPreferences("haruomi",MODE_PRIVATE);
+        controller=new LauncherController(this);
+        root=new FrameLayout(this);root.setBackgroundColor(BG);
+        home=new HomeView(this);root.addView(home,new FrameLayout.LayoutParams(MATCH,MATCH));
+        handle=new GestureBar(this);root.addView(handle,new FrameLayout.LayoutParams(dp(182),dp(32),Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
+        setContentView(root);controller.attach();
+        if(Build.VERSION.SDK_INT>=30){
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((v,i)->{
+                int flags=WindowInsets.Type.displayCutout()|WindowInsets.Type.ime();
+                systemBarUp=i.isVisible(WindowInsets.Type.navigationBars());
+                keyboardUp=i.isVisible(WindowInsets.Type.ime());syncBar();
+                if(!flag("full",true))flags|=WindowInsets.Type.navigationBars();
+                Insets in=i.getInsets(flags);v.setPadding(in.left,in.top,in.right,in.bottom);return i;
+            });
+        }
+        for(String id:get("recent","").split(","))if(!id.isEmpty())recent.add(id);
+        track=opt("track",0);bars();getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        home.postDelayed(this::scanApps,1000);
+    }
+    boolean handleEnabled(){return flag("full",true)&&flag("handle",true);}
+    void syncBar(){
+        int wanted=handleEnabled()&&!systemBarUp&&!keyboardUp?View.VISIBLE:View.GONE;
+        if(handle.getVisibility()!=wanted)handle.setVisibility(wanted);
+        if(page!=null){
+            int bottom=handleEnabled()&&!keyboardUp?dp(32):0;
+            if(page.getPaddingBottom()!=bottom)page.setPadding(0,0,0,bottom);
+        }
+    }
+    void bars(){
+        boolean full=flag("full",true);syncBar();
+        if(Build.VERSION.SDK_INT>=30){
+            WindowInsetsController c=getWindow().getInsetsController();if(c==null)return;
+            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            c.hide(WindowInsets.Type.statusBars());
+            if(full)c.hide(WindowInsets.Type.navigationBars());else c.show(WindowInsets.Type.navigationBars());
+            root.requestApplyInsets();
+        }else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|(full?View.SYSTEM_UI_FLAG_HIDE_NAVIGATION:0));
+    }
+    @Override public void onWindowFocusChanged(boolean yes){super.onWindowFocusChanged(yes);if(yes)bars();}
+    @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);controller.newIntent(i);}
+    @Override protected void onStart(){super.onStart();controller.start();}
+    @Override protected void onStop(){controller.stop();super.onStop();}
+    @Override protected void onResume(){super.onResume();resumed=true;controller.resume();lastMinute=-1;handler.removeCallbacks(ticker);handler.post(ticker);}
+    @Override protected void onPause(){controller.pause();resumed=false;handler.removeCallbacks(ticker);if(playing())mp.pause();super.onPause();}
+    @Override protected void onDestroy(){controller.detach();dismissPanel();if(mp!=null)mp.release();mp=null;worker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override public void onConfigurationChanged(Configuration conf){
+        super.onConfigurationChanged(conf);scale=getResources().getDisplayMetrics().density;home.clearBackground();bars();
+        if(current.equals("drawer"))root.post(()->{if(current.equals("drawer"))drawer();});
+    }
+    @Override public void onBackPressed(){
+        if(current.isEmpty()){if(!controller.keepHome())moveTaskToBack(true);return;}
+        if(!parentPage.isEmpty()){String id=parentPage;parentPage="";open(id);}else showHome();
+    }
+    int dp(float v){return Math.round(v*scale);}
+    int opt(String k,int d){return sp.getInt(k,d);}
+    String get(String k,String d){return sp.getString(k,d);}
+    boolean flag(String k,boolean d){return sp.getBoolean(k,d);}
+    void put(String k,String v){sp.edit().putString(k,v).apply();}
+    void num(String k,int v){sp.edit().putInt(k,v).apply();}
+    void tap(){if(flag("vibrate",true))home.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);}
+    void notice(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+    String percent(){return battery>=0&&battery<=100?battery+"%":"";}
+    void refreshStatus(){
+        if(worker.isShutdown())return;
+        worker.execute(()->{
+            int level=-1;boolean connected=false;
+            try{
+                level=getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+                NetworkCapabilities n=cm.getNetworkCapabilities(cm.getActiveNetwork());
+                connected=n!=null&&n.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+            }catch(RuntimeException ignored){}
+            final int nextLevel=level;final boolean nextWifi=connected;
+            handler.post(()->{
+                if(isDestroyed()||(battery==nextLevel&&wifi==nextWifi))return;
+                battery=nextLevel;wifi=nextWifi;home.invalidate();
+            });
+        });
+    }
+    String title(String id){
+        for(int i=0;i<keys.length;i++)if(id.equals(keys[i]))return titles[i];
+        return labels.containsKey(id)?labels.get(id):get("label"+id,"Android");
+    }
+    Bitmap icon(String key,boolean white){
+        String file="icons/"+key+(white?"_w":"_b")+".png";
+        if(!art.containsKey(file))try(InputStream in=getAssets().open(file)){
+            Bitmap image=BitmapFactory.decodeStream(in);
+            if(image!=null)art.putIfAbsent(file,image);
+        }catch(Exception ignored){}
+        return art.get(file);
+    }
+    String slot(int i){return get("slot"+i,defaults[i]);}
+    Drawable pinnedIcon(String id){return pinned.get(id);}
+    void chooseSlot(int slot){parentPage="";select=slot;drawer();}
+    void pin(String id){
+        if(select<0||select>=defaults.length)return;
+        int old=-1;
+        for(int i=0;i<defaults.length;i++)if(slot(i).equals(id))old=i;
+        if(old!=-1)put("slot"+old,slot(select));put("slot"+select,id);
+        if(id.startsWith("@")){
+            put("label"+id,title(id));
+            try{pinned.put(id,getPackageManager().getActivityIcon(launchers.get(id)));}catch(Exception ignored){}
+        }
+        select=-1;showHome();
+    }
+    void scanApps(){
+        if(worker.isShutdown())return;
+        worker.execute(()->{
+            PackageManager pm=getPackageManager();Map<String,ComponentName> targets=new LinkedHashMap<>();
+            Map<String,String> names=new HashMap<>();Map<String,Drawable> fav=new HashMap<>();
+            try{
+                List<ResolveInfo> all=new ArrayList<>(pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0));
+                for(ResolveInfo r:all){
+                    ActivityInfo ai=r.activityInfo;String key="@"+ai.packageName;
+                    if(!ai.exported||ai.packageName.equals(getPackageName())||targets.containsKey(key))continue;
+                    targets.put(key,new ComponentName(ai.packageName,ai.name));
+                    names.put(key,r.loadLabel(pm).toString());
+                    for(int i=0;i<defaults.length;i++)if(key.equals(slot(i))){try{fav.put(key,r.loadIcon(pm));}catch(RuntimeException badIcon){}break;}
+                }
+            }catch(RuntimeException error){return;}
+            handler.post(()->{
+                if(isDestroyed())return;
+                boolean changed=!loaded||!names.equals(labels)||!targets.equals(launchers);
+                launchers.clear();launchers.putAll(targets);labels.clear();labels.putAll(names);pinned.putAll(fav);loaded=true;
+                if(changed)iconCache.evictAll();
+                if(changed||!fav.isEmpty())home.invalidate();
+                if(!changed)return;
+                if("drawer".equals(current)&&filter!=null)filterDrawer();
+            });
+        });
+    }
+    void launch(Intent i){try{startActivity(i);}catch(Exception ex){notice("対応するアプリが見つかりません");}}
+    void open(String key){
+        if(key.startsWith("@")){
+            ComponentName n=launchers.get(key);
+            if(n==null){
+                if(loaded)notice("アプリが見つかりません。長押しで入れ替えられます");
+                else notice("アプリ一覧を更新しています");
+                scanApps();return;
+            }
+            launch(Intent.makeMainActivity(n).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));return;
+        }
+        switch(key){
+            case "camera":launch(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA));return;
+            case "next":play((track+1)%musicNames.size());return;
+            case "prev":play((track+musicNames.size()-1)%musicNames.size());return;
+            case "play":toggleAudio();return;
+            case "drawer":select=-1;drawer();return;
+            case "history":history();return;
+            case "quick":quick();return;
+            case "about":about();return;
+        }
+        if("drawer".equals(current)||"history".equals(current))parentPage=current;
+        recent.remove(key);recent.add(0,key);if(recent.size()>10)recent.remove(10);put("recent",TextUtils.join(",",recent));
+        switch(key){
+            case "clock":clock();break;case "cal":calendar();break;case "notes":notes();break;case "todo":todo();break;
+            case "calc":calculator();break;case "dot":drawing();break;case "web":search();break;
+            case "music":music();break;case "gallery":gallery();break;case "settings":settings();break;
+        }
+    }
+    void hideKeys(){
+        if(getCurrentFocus()!=null)getSystemService(InputMethodManager.class).hideSoftInputFromWindow(getCurrentFocus().getWindowToken(),0);
+    }
+    void showHome(){
+        leaveList();hideKeys();parentPage="";current="";select=-1;
+        if(page!=null){root.removeView(page);page=null;body=null;scroll=null;}
+        home.setVisibility(View.VISIBLE);home.invalidate();bars();
+    }
+    interface Changed {void text(String text);}
+    void observe(EditText field,Changed c){field.addTextChangedListener(new TextWatcher(){
+        public void beforeTextChanged(CharSequence s,int a,int b,int d){}
+        public void onTextChanged(CharSequence s,int a,int b,int d){}
+        public void afterTextChanged(Editable e){c.text(e.toString());}
+    });}
+    LinearLayout box(boolean row){LinearLayout v=new LinearLayout(this);v.setOrientation(row?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);v.setGravity(Gravity.CENTER_VERTICAL);return v;}
+    GradientDrawable shape(int color,float radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
+    TextView txt(String text,int size,int color){
+        TextView t=new TextView(this);t.setText(text);t.setTextSize(size);t.setTextColor(color);t.setGravity(Gravity.CENTER_VERTICAL);t.setIncludeFontPadding(false);t.setPadding(dp(3),dp(5),dp(3),dp(5));return t;
+    }
+    TextView button(String name,Runnable job){return action(name,CARD,job);}
+    TextView action(String name,int color,Runnable job){
+        TextView t=txt(name,15,color==WHITE?BG:WHITE);t.setGravity(Gravity.CENTER);t.setMinHeight(dp(50));t.setBackground(shape(color,40));t.setPadding(dp(12),dp(9),dp(12),dp(9));
+        t.setOnClickListener(v->{tap();job.run();});t.setFocusable(true);
+        t.setOnTouchListener((v,e)->{v.setAlpha(e.getAction()==MotionEvent.ACTION_DOWN?.65f:1f);return false;});return t;
+    }
+    ImageButton iconButton(String name,String label,Runnable job){
+        ImageButton b=new ImageButton(this);b.setContentDescription(label);b.setBackground(shape(CARD,50));b.setImageBitmap(icon(name,true));
+        b.setPadding(dp(12),dp(12),dp(12),dp(12));b.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        b.setOnClickListener(v->{tap();job.run();});return b;
+    }
+    void slotView(LinearLayout l,View v,int height){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,height,1);lp.setMargins(dp(4),0,dp(4),0);l.addView(v,lp);}
+    LinearLayout row(View...items){LinearLayout l=box(true);for(View v:items)slotView(l,v,WRAP);return l;}
+    void add(View v){add(v,WRAP);}
+    void add(View v,int height){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(MATCH,height);lp.bottomMargin=dp(13);body.addView(v,lp);}
+    void heading(String s){TextView t=txt(s,13,MID);t.setTypeface(Typeface.MONOSPACE);t.setLetterSpacing(.08f);add(t);}
+    EditText input(String hint,String value,boolean single){
+        EditText e=new EditText(this);e.setHint(hint);e.setText(value);e.setTextSize(17);e.setTextColor(WHITE);e.setHintTextColor(MID);
+        e.setBackground(shape(CARD,20));e.setPadding(dp(18),dp(16),dp(18),dp(16));e.setSingleLine(single);if(!single)e.setGravity(Gravity.TOP|Gravity.START);return e;
+    }
+    void screen(String id){screen(id,title(id));}
+    void screen(String id,String title){
+        leaveList();hideKeys();current=id;home.setVisibility(View.INVISIBLE);
+        if(page!=null)root.removeView(page);
+        page=box(false);page.setGravity(Gravity.TOP);page.setBackgroundColor(BG);
+        root.addView(page,new FrameLayout.LayoutParams(MATCH,MATCH));handle.bringToFront();syncBar();
+        LinearLayout bar=box(true);bar.setPadding(dp(16),dp(8),dp(16),dp(8));
+        bar.addView(iconButton("back","戻る",this::onBackPressed),dp(46),dp(46));
+        TextView h=txt(title,20,WHITE);h.setGravity(Gravity.CENTER);h.setTypeface(Typeface.DEFAULT_BOLD);
+        slotView(bar,h,dp(48));bar.addView(iconButton("home","ホーム",this::showHome),dp(46),dp(46));page.addView(bar,MATCH,WRAP);
+        scroll=new ScrollView(this);scroll.setClipToPadding(false);scroll.setVerticalScrollBarEnabled(false);
+        page.addView(scroll,new LinearLayout.LayoutParams(MATCH,0,1));
+        body=box(false);body.setGravity(Gravity.TOP|Gravity.CENTER_HORIZONTAL);body.setPadding(dp(16),dp(12),dp(16),dp(26));
+        final int maxWidth=dp(id.equals("drawer")?1100:id.equals("calc")?510:760);
+        final LinearLayout content=body;
+        scroll.addView(content,new FrameLayout.LayoutParams(MATCH,WRAP,Gravity.CENTER_HORIZONTAL));
+        scroll.addOnLayoutChangeListener((view,x,y,x2,y2,ox,oy,ox2,oy2)->{
+            int width=Math.min(x2-x,maxWidth);
+            if(width>0&&content.getLayoutParams().width!=width){
+                ViewGroup.LayoutParams lp=content.getLayoutParams();lp.width=width;content.setLayoutParams(lp);
+            }
+        });
+        if(flag("motion",true)){page.setAlpha(0f);page.setTranslationY(dp(20));page.animate().alpha(1f).translationY(0).setDuration(190).start();}
+    }
+    void dismissPanel(){
+        if(panel!=null){panel.dismiss();panel=null;}
+    }
+    void appMenu(String id){
+        dismissPanel();
+        boolean external=id.startsWith("@");
+        String[] items=external?new String[]{"ホームの配置を選ぶ","アプリ情報"}:new String[]{"ホームの配置を選ぶ"};
+        panel=new AlertDialog.Builder(this).setTitle(title(id)).setItems(items,(dialog,j)->{
+            if(j==1)launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+id.substring(1))));
+            else{
+                String[] positions=new String[defaults.length];
+                for(int k=0;k<positions.length;k++){
+                    positions[k]=(k<8?"ホーム "+(k+1):"ドック "+(k-7))+"    "+title(slot(k));
+                }
+                panel=new AlertDialog.Builder(this).setTitle("入れ替える場所").setItems(positions,(p,n)->{
+                    select=n;pin(id);
+                }).setNegativeButton("キャンセル",null).show();
+            }
+        }).setNegativeButton("キャンセル",null).show();
+    }
+    void confirm(String text,Runnable then){
+        dismissPanel();panel=new AlertDialog.Builder(this).setMessage(text).setNegativeButton("キャンセル",null).setPositiveButton("OK",(d,k)->then.run()).show();
+    }
+    SeekBar slider(int value,java.util.function.IntConsumer cb){
+        SeekBar seek=new SeekBar(this);seek.setMax(100);seek.setProgress(value);seek.setMinimumHeight(dp(44));
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar bar,int n,boolean user){if(user)cb.accept(n);}
+            public void onStartTrackingTouch(SeekBar b){}
+            public void onStopTrackingTouch(SeekBar b){}
+        });return seek;
+    }
+
+    EditText filter;
+    LinearLayout results;
+    void drawer(){
+        screen("drawer",select>=8?"ドックに置くアプリ":select>=0?"ホームに置くアプリ":"アプリ一覧");
+        filter=input("アプリを検索","",true);add(filter);results=box(false);add(results);
+        final EditText activeInput=filter;
+        observe(filter,s->{if(filter==activeInput)filterDrawer();});filterDrawer();scanApps();
+    }
+    void filterDrawer(){
+        String q=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
+        listing++;results.removeAllViews();int cols=Math.max(3,Math.min(9,(Math.min(root.getWidth(),dp(1100))-dp(24))/dp(87)));
+        for(int group=0;group<2;group++){
+            List<String> list=new ArrayList<>();
+            if(group==0)list.addAll(Arrays.asList(defaults));else list.addAll(launchers.keySet());
+            list.removeIf(k->!(title(k)+k).toLowerCase(Locale.ROOT).contains(q));
+            if(group==1)list.sort((x,y)->title(x).compareToIgnoreCase(title(y)));
+            if(list.isEmpty())continue;
+            TextView h=txt(group==0?"HARUOMI OS":"ANDROID",13,MID);h.setTypeface(Typeface.MONOSPACE);
+            results.addView(h,MATCH,dp(46));
+            LinearLayout line=null;
+            for(int i=0;i<list.size();i++){
+                if(i%cols==0){line=box(true);results.addView(line,MATCH,dp(98));}
+                String id=list.get(i);
+                LinearLayout tile=box(false);tile.setGravity(Gravity.CENTER);
+                ImageView img=group==0?new ImageView(this):new AppImage(launchers.get(id));
+                img.setBackground(shape(CARD,40));img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                if(group==0){
+                    int pad=dp(12);img.setPadding(pad,pad,pad,pad);
+                    if("cal".equals(id))img.setImageResource(getResources().getIdentifier("calendar","drawable",getPackageName()));
+                    else img.setImageBitmap(icon(id,true));
+                }
+                tile.addView(img,dp(55),dp(55));TextView t=txt(title(id),12,WHITE);
+                t.setSingleLine();t.setEllipsize(TextUtils.TruncateAt.END);t.setGravity(Gravity.CENTER);tile.addView(t,MATCH,WRAP);
+                if(select<0)tile.setOnLongClickListener(v->{tap();appMenu(id);return true;});
+                tile.setOnClickListener(v->{tap();if(select>=0)pin(id);else open(id);});slotView(line,tile,MATCH);
+            }
+            if(line!=null)while(line.getChildCount()<cols)slotView(line,new View(this),MATCH);
+        }
+        if(results.getChildCount()==0)results.addView(txt("一致するアプリがありません",15,MID));
+        if(!loaded)results.addView(txt("端末のアプリを読み込み中…",14,MID));
+    }
+    void history(){
+        screen("history");heading("HARUOMI OS");for(String k:recent)add(button(title(k),()->open(k)));
+        if(recent.isEmpty())add(txt("まだ履歴がありません",16,MID));
+        else add(button("履歴を消去",()->{recent.clear();put("recent","");history();}));
+    }
+    void search(){
+        screen("web");EditText field=input("検索ワードまたは URL","",true);add(field);
+        Runnable run=()->{String q=field.getText().toString().trim();if(q.isEmpty())return;
+            String url="https://www.google.com/search?q="+Uri.encode(q);
+            if(q.matches("^(https?://)?[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+([/?#][^\\s]*)?$"))url="https://"+q.replaceFirst("^https?://","");
+            launch(new Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
+        };
+        add(action("ブラウザで開く",WHITE,run));field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        field.setOnEditorActionListener((v,k,e)->{run.run();return true;});
+    }
+    void quick(){
+        screen("quick");heading((wifi?"WI-FI   •   ":"")+"BATTERY  "+percent());
+        add(row(action("インターネット",wifi?WHITE:CARD,()->launch(new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))),
+                button("Bluetooth",()->launch(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))));
+        add(row(action("ガラスアイコン",opt("icons",0)==1?WHITE:CARD,()->{num("icons",opt("icons",0)==1?0:1);showHome();}),
+                button("ロック画面",()->{showHome();controller.showLock();})));
+        heading("アプリ内の明るさ");float prev=getWindow().getAttributes().screenBrightness;
+        add(slider(prev<0?67:Math.round(prev*100),value->brightness(Math.max(8,value)/100f)));
+        add(row(button("明るさを戻す",()->{brightness(-1);quick();}),button("端末の音量",()->launch(new Intent(Settings.Panel.ACTION_VOLUME)))));
+        heading("MUSIC   /   "+songName());add(row(button("前の曲",()->open("prev")),action(playing()?"一時停止":"再生",WHITE,this::toggleAudio),button("次の曲",()->open("next"))));
+        add(slider(opt("volume",70),v->{num("volume",v);volume();}));
+        add(row(button("設定",this::settings),exitButton()));
+    }
+    TextView exitButton(){
+        return controller.keepHome()?button("標準ホームを変更",controller::homeSettings)
+            :button("元のホームへ",()->{showHome();moveTaskToBack(true);});
+    }
+    void brightness(float n){WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=n;getWindow().setAttributes(p);}
+    TextView pref(String id,String name,boolean def){
+        boolean yes=flag(id,def);return action(name+(yes?"　ON":"　OFF"),yes?WHITE:CARD,()->{
+            sp.edit().putBoolean(id,!yes).apply();if(id.equals("full")||id.equals("handle")){bars();home.invalidate();}int y=scroll.getScrollY();settings();ScrollView updated=scroll;updated.post(()->updated.scrollTo(0,y));
+        });
+    }
+    void wallpaper(int n){num("wall",n);home.clearBackground();showHome();}
+    void settings(){
+        screen("settings");heading("LAUNCHER");
+        add(action(controller.active?"標準ホームを変更":"標準ホームにする",WHITE,controller::selectHome));
+        if(!controller.active)add(button("ホームアプリの選択画面",controller::homeSettings));
+        add(txt(controller.active?"HaruomiOS を使用中です。元に戻すには「標準ホームを変更」で元のランチャーを選びます。"
+            :"Android の確認画面で HaruomiOS を選ぶと、ホームボタンでここに戻れます。",14,MID));
+        add(button("ロック画面の設定",this::faceSettings));
+        add(pref("full","全画面表示",true));
+        if(flag("full",true))add(pref("handle","下のジェスチャーバー",true));
+        add(txt(!flag("full",true)?"端末のナビゲーションバーを使用します。":flag("handle",true)?"下のバーを上にスワイプするとホームに戻ります。長押しで内蔵アプリの履歴、左右に払うと直前の内蔵アプリが開きます。":"内蔵アプリの右上にある家のボタンでホームに戻れます。",14,MID));
+        heading("WALLPAPER");
+        LinearLayout line=box(true);
+        for(int i=0;i<4;i++){
+            int n=i;String name=new String[]{"Orbit","Silver","Ice","Amber"}[i];
+            TextView v=action(name,new int[]{0xffd72f28,0xff57575b,0xff216ba6,0xffad5a14}[i],()->wallpaper(n));v.setTextSize(13);v.setPadding(2,2,2,2);
+            slotView(line,v,dp(68));
+        }
+        add(line);add(button("自分の写真を使う",this::gallery));heading("LIQUID GLASS");
+        TextView level=txt("ガラスの強さ    "+opt("glass",70)+"%",16,WHITE);add(level);
+        add(slider(opt("glass",70),v->{num("glass",v);level.setText("ガラスの強さ    "+v+"%");}));
+        line=box(true);
+        for(int j=0;j<3;j++){int n=j;
+            TextView v=action(new String[]{"モノクロ","ガラス","ホワイト"}[j],opt("icons",0)==j?WHITE:CARD,()->{num("icons",n);showHome();});
+            v.setTextSize(14);v.setPadding(1,2,1,2);slotView(line,v,dp(50));
+        }
+        add(line);heading("HOME");add(pref("square","角丸のアイコン",false));add(pref("motion","アニメーション",true));add(pref("vibrate","タップの振動",true));
+        add(button("アプリの配置を戻す",()->confirm("ホームのアイコン配置を元に戻しますか？",()->{for(int i=0;i<defaults.length;i++)put("slot"+i,defaults[i]);showHome();})));
+        add(button("HaruomiOS について",this::about));add(button("Android の設定",()->launch(new Intent(Settings.ACTION_SETTINGS))));
+    }
+    void faceSettings(){
+        parentPage="settings";
+        screen("face","ロック画面");
+        add(action("ロック画面を開く",WHITE,controller::showLock));
+        heading("STYLE");
+        LinearLayout choices=box(true);
+        String[] names={"Eclipse","Silver","Black"};
+        for(int i=0;i<3;i++){
+            int next=i;TextView choice=action(names[i],opt("faceStyle",0)==i?WHITE:CARD,()->{
+                num("faceStyle",next);faceSettings();
+            });
+            choice.setPadding(0,0,0,0);slotView(choices,choice,dp(54));
+        }
+        add(choices);
+        for(String key:new String[]{"dots","doubleLock","wakeFace","shortcuts"}){
+            String title=key.equals("dots")?"ドット時計":key.equals("doubleLock")?"ホームの余白をダブルタップ":key.equals("wakeFace")?"ホームでの消灯後に表示":"時計とカメラのショートカット";
+            boolean on=flag(key,true);
+            add(action(title+(on?"　ON":"　OFF"),on?WHITE:CARD,()->{sp.edit().putBoolean(key,!on).apply();faceSettings();}));
+        }
+        add(txt("上にスワイプして戻ります。ホーム表示中に消灯した場合は、次にホームが表示されるときにこの画面が開きます。",15,MID));
+        add(txt("端末自体をロックするには電源ボタンを使ってください。端末のロックや本人確認は Android が管理します。",15,MID));
+    }
+    void about(){
+        screen("about");heading("HARUOMI OS    /    0.3.0");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        add(txt("ホームを上にスワイプするとアプリ一覧、下にスワイプするとクイック設定を開きます。",17,WHITE));
+        add(txt("ホームのアイコンを長押しして、入れ替えるアプリを選びます。赤いボタンからはすべてのアプリを開けます。",16,WHITE));
+        add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));
+        add(txt("ホームの余白を長押しすると設定、ダブルタップするとロック画面を開きます。",16,WHITE));
+        add(button("HaruomiOS の設定",this::settings));
+        add(exitButton());
+    }
+    String duration(long secs){return String.format(Locale.US,"%02d:%02d",secs/60,secs%60);}
+    void updateClock(){
+        long t=swBase+(swStart==0?0:SystemClock.elapsedRealtime()-swStart);
+        String text=tab==0?duration(timerLeft):duration(t/1000)+"."+t%1000/100;
+        if(!timerDisplay.getText().toString().equals(text))timerDisplay.setText(text);
+        String label=(tab==0?timerEnd:swStart)>0?"一時停止":"開始";
+        if(!startButton.getText().toString().equals(label))startButton.setText(label);
+    }
+    void clock(){
+        screen("clock");add(row(action("タイマー",tab==0?WHITE:CARD,()->{tab=0;clock();}),action("ストップウォッチ",tab==1?WHITE:CARD,()->{tab=1;clock();})));
+        timerDisplay=txt("",Math.min(74,(int)(root.getWidth()/scale/(tab==1?5.9:4.4))),WHITE);
+        timerDisplay.setTypeface(Typeface.MONOSPACE);timerDisplay.setGravity(Gravity.CENTER);add(timerDisplay,dp(131));
+        if(tab==0){
+            LinearLayout l=box(true);for(int n:new int[]{1,3,5,10,25}){
+                TextView v=action(n+"分",n*60==preset?WHITE:CARD,()->{timerEnd=0;timerLeft=preset=n*60;clock();});
+                v.setTextSize(14);v.setPadding(0,0,0,0);slotView(l,v,dp(50));
+            }add(l);
+        }
+        startButton=action("開始",RED,()->{
+            long t=SystemClock.elapsedRealtime();
+            if(tab==0){
+                if(timerEnd!=0){timerLeft=Math.max(0,(timerEnd-t+999)/1000);timerEnd=0;}
+                else {if(timerLeft<=0)timerLeft=preset;timerEnd=t+timerLeft*1000;}
+            }else if(swStart==0)swStart=t;else {swBase+=t-swStart;swStart=0;}
+            updateClock();
+        });
+        add(row(button("リセット",()->{if(tab==0){timerEnd=0;timerLeft=preset;}else swStart=swBase=0;updateClock();}),startButton));
+        updateClock();add(txt("タイマーの終了音は HaruomiOS を開いている間に鳴ります。",14,MID));
+    }
+    String songName(){return musicNames.get(track);}
+    boolean playing(){try{return mp!=null&&prepared&&mp.isPlaying();}catch(Exception e){return false;}}
+    void volume(){if(prepared&&mp!=null){float v=opt("volume",70)/100f;mp.setVolume(v,v);}}
+    void updateAudio(){
+        if(playLabel==null)return;
+        String x=playing()?"一時停止":"再生";if(!x.equals(playLabel.getText().toString()))playLabel.setText(x);
+        if(mp!=null&&prepared)try{
+            int cur=mp.getCurrentPosition(),len=mp.getDuration();
+            if(!position.isPressed())position.setProgress((int)(cur*100L/Math.max(1,len)));
+            elapsed.setText(duration(cur/1000)+"    /    "+duration(Math.max(0,len)/1000));
+        }catch(IllegalStateException ignored){}
+    }
+    void audioChanged(){home.invalidate();if("music".equals(current))music();else if("quick".equals(current))quick();}
+    void toggleAudio(){
+        if(mp==null){play(track);return;}if(!prepared)return;
+        if(mp.isPlaying())mp.pause();else mp.start();audioChanged();
+    }
+    void audioError(MediaPlayer m){
+        if(m!=mp)return;mp=null;prepared=false;m.release();notice("再生できません。別の曲を選んでください");audioChanged();
+    }
+    void play(int n){
+        if(mp!=null)mp.release();
+        track=n;if(n<2)num("track",n);
+        MediaPlayer m=mp=new MediaPlayer();prepared=false;
+        try{
+            m.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+            m.setOnErrorListener((player,what,extra)->{audioError(player);return true;});
+            m.setOnCompletionListener(player->{if(mp==player&&resumed)play((track+1)%tracks.size());});
+            m.setOnPreparedListener(player->{if(player!=mp)return;prepared=true;volume();if(resumed)player.start();audioChanged();});
+            if(n<2)try(AssetFileDescriptor f=getAssets().openFd(n==0?"orbit.mp3":"dusk.mp3")){m.setDataSource(f.getFileDescriptor(),f.getStartOffset(),f.getLength());}
+            else m.setDataSource(this,tracks.get(n));
+            m.prepareAsync();home.invalidate();
+        }catch(Exception e){audioError(m);}
+    }
+    void music(){
+        screen("music");heading("NOW PLAYING");
+        TextView title=txt(songName(),28,WHITE);title.setGravity(Gravity.CENTER);add(title);
+        elapsed=txt("00:00",14,MID);elapsed.setGravity(Gravity.CENTER);add(elapsed);
+        position=slider(0,v->{if(prepared&&mp!=null&&mp.getDuration()>0)mp.seekTo((int)(mp.getDuration()*(v/100f)));});add(position);
+        playLabel=action(playing()?"一時停止":"再生",WHITE,this::toggleAudio);
+        add(row(button("前の曲",()->open("prev")),playLabel,button("次の曲",()->open("next"))));
+        heading("PLAYLIST");add(button("＋ 音楽を追加",()->pick(true)));
+        for(int i=0;i<musicNames.size();i++){int n=i;add(action((i==track?"●  ":"")+musicNames.get(i),i==track?WHITE:CARD,()->play(n)));}
+        add(txt("選んだ曲はこのアプリを終了するまでリストに残ります。",14,MID));updateAudio();
+    }
+
+    ArrayList<String> array(String name){
+        ArrayList<String> rows=new ArrayList<>();try{JSONArray j=new JSONArray(get(name,"[]"));for(int i=0;i<j.length();i++)rows.add(j.getString(i));}catch(Exception ignored){}return rows;
+    }
+    void saveArray(String name,List<String> rows){put(name,new JSONArray(rows).toString());}
+    void notes(){
+        screen("notes");ArrayList<String> ids=array("noteIds");
+        add(action("＋ 新規メモ",WHITE,()->{String id="n"+System.currentTimeMillis();ids.add(0,id);saveArray("noteIds",ids);note(id);}));
+        if(ids.isEmpty())add(txt("メモはこのアプリ内に保存されます。",15,MID));
+        for(String k:ids){
+            String text=get(k,"").trim();if(text.isEmpty())text="新規メモ";
+            TextView v=button(text,()->note(k));v.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);v.setMaxLines(2);v.setEllipsize(TextUtils.TruncateAt.END);v.setPadding(dp(22),dp(15),dp(22),dp(15));v.setBackground(shape(CARD,23));add(v);
+        }
+    }
+    void note(String key){
+        screen("editor","メモ");parentPage="notes";EditText box=input("ここにメモを入力",get(key,""),false);
+        observe(box,s->put(key,s));add(row(button("削除",()->confirm("このメモを削除しますか？",()->{
+            ArrayList<String> ids=array("noteIds");ids.remove(key);saveArray("noteIds",ids);sp.edit().remove(key).apply();parentPage="";notes();
+        })),action("完了",WHITE,()->{parentPage="";notes();})));
+        add(box,Math.max(dp(240),root.getHeight()-dp(182)));
+        if(box.length()==0){box.requestFocus();box.post(()->getSystemService(InputMethodManager.class).showSoftInput(box,InputMethodManager.SHOW_IMPLICIT));}
+    }
+    void todo(){
+        screen("todo");ArrayList<String> list=array("tasks");
+        EditText task=input("タスクを追加","",true);
+        Runnable create=()->{String t=task.getText().toString().trim();if(t.isEmpty())return;list.add(0,"0"+t);saveArray("tasks",list);todo();};
+        LinearLayout top=box(true);slotView(top,task,WRAP);top.addView(iconButton("plus","追加",create),dp(48),dp(48));add(top);
+        task.setImeOptions(EditorInfo.IME_ACTION_DONE);task.setOnEditorActionListener((v,k,e)->{create.run();return true;});
+        int count=0;for(String item:list)if(item.startsWith("1"))count++;heading(count+" / "+list.size()+"  DONE");
+        for(int i=0;i<list.size();i++){
+            int j=i;String t=list.get(i);boolean checked=t.startsWith("1");
+            LinearLayout line=box(true);TextView item=button((checked?"●  ":"○  ")+t.substring(1),()->{list.set(j,(checked?"0":"1")+t.substring(1));saveArray("tasks",list);todo();});
+            if(checked){item.setTextColor(MID);item.setPaintFlags(item.getPaintFlags()|Paint.STRIKE_THRU_TEXT_FLAG);}
+            item.setGravity(Gravity.CENTER_VERTICAL);slotView(line,item,WRAP);
+            line.addView(iconButton("cross","削除",()->confirm("このタスクを削除しますか？",()->{list.remove(j);saveArray("tasks",list);todo();})),dp(43),dp(43));add(line);
+        }
+    }
+    String keyDay(int date){return selected.get(Calendar.YEAR)+"-"+(selected.get(Calendar.MONTH)+1)+"-"+date;}
+    void calendar(){
+        screen("cal");int d=selected.get(Calendar.DAY_OF_MONTH),m=selected.get(Calendar.MONTH),y=selected.get(Calendar.YEAR);
+        Calendar copy=(Calendar)selected.clone();copy.set(Calendar.DAY_OF_MONTH,1);
+        int skip=copy.get(Calendar.DAY_OF_WEEK)-1,len=copy.getActualMaximum(Calendar.DAY_OF_MONTH);
+        LinearLayout top=box(true);
+        top.addView(iconButton("back","前の月",()->{selected.add(Calendar.MONTH,-1);calendar();}),dp(45),dp(45));
+        TextView month=txt(y+"年 "+(m+1)+"月",22,WHITE);month.setGravity(Gravity.CENTER);slotView(top,month,WRAP);
+        top.addView(iconButton("forward","次の月",()->{selected.add(Calendar.MONTH,1);calendar();}),dp(45),dp(45));add(top);
+        LinearLayout grid=box(false),line=box(true);grid.addView(line,MATCH,dp(34));
+        for(String k:new String[]{"日","月","火","水","木","金","土"}){TextView day=txt(k,13,k.equals("日")?RED:MID);day.setGravity(Gravity.CENTER);slotView(line,day,MATCH);}
+        for(int i=0;i<((len+skip+6)/7)*7;i++){
+            if(i%7==0){line=box(true);grid.addView(line,MATCH,dp(43));}
+            int n=i-skip+1;
+            if(n<=0||n>len)slotView(line,new View(this),MATCH);
+            else{
+                TextView v=action(""+n,n==d?WHITE:0,()->{selected.set(Calendar.DAY_OF_MONTH,n);calendar();});v.setPadding(0,0,0,0);v.setMinHeight(0);
+                if(!get(keyDay(n),"").trim().isEmpty())v.setTextColor(RED);
+                slotView(line,v,dp(40));
+            }
+        }
+        add(grid);add(row(txt((m+1)+"月"+d+"日",16,WHITE),button("今日",()->{selected.setTimeInMillis(System.currentTimeMillis());calendar();})));
+        String key=keyDay(d);EditText ev=input("この日の予定を入力",get(key,""),false);observe(ev,v->put(key,v));add(ev,dp(124));
+    }
+    String number="0",op="",expr="";
+    boolean fresh;
+    double operand;
+    TextView display,equation;
+    static String fmt(double f){
+        if(!Double.isFinite(f))return "エラー";
+        return java.math.BigDecimal.valueOf(f).round(new java.math.MathContext(12)).stripTrailingZeros().toString();
+    }
+    void calculate(String k){
+        if(k.equals("AC")||number.equals("エラー")){number="0";fresh=false;op="";expr="";}
+        try{
+            if(k.matches("[0-9.]")){
+                if(fresh){fresh=false;number="0";if(op.isEmpty())expr="";}
+                if(k.equals(".")){if(!number.contains(".")&&!number.contains("E"))number+=".";}
+                else if(number.length()<14)number=number.equals("0")?k:number+k;
+            }else if(k.equals("⌫")){
+                if(!fresh)number=number.length()<2||number.contains("E")?"0":number.substring(0,number.length()-1);
+                if(number.equals("-"))number="0";
+            }else if(k.equals("±")||k.equals("%")){
+                double f=Double.parseDouble(number);number=fmt(k.equals("±")?-f:f*((op.equals("+")||op.equals("−"))?operand:1)/100.);fresh=false;
+            }else if(!k.equals("AC")){
+                if(!op.isEmpty()&&(!fresh||k.equals("="))){
+                    double b=Double.parseDouble(number);expr=fmt(operand)+" "+op+" "+number+" =";
+                    number=fmt(op.equals("+")?operand+b:op.equals("−")?operand-b:op.equals("×")?operand*b:operand/b);
+                }
+                if(k.equals("=")||number.equals("エラー"))op="";
+                else{op=k;operand=Double.parseDouble(number);expr=number+" "+k;}
+                fresh=true;
+            }
+        }catch(NumberFormatException e){number="エラー";}
+        display.setText(number);equation.setText(expr);
+    }
+    void calculator(){
+        screen("calc");equation=txt(expr,16,MID);equation.setGravity(Gravity.END);add(equation);
+        display=txt(number,51,WHITE);display.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);display.setSingleLine();display.setAutoSizeTextTypeUniformWithConfiguration(16,55,1,android.util.TypedValue.COMPLEX_UNIT_SP);add(display,dp(70));
+        int h=Math.max(dp(43),Math.min(dp(91),(root.getHeight()-dp(285))/5));
+        String[] choices={"AC","±","%","÷","7","8","9","×","4","5","6","−","1","2","3","+","0",".","⌫","="};
+        for(int i=0;i<5;i++){
+            LinearLayout line=box(true);
+            for(int j=0;j<4;j++){String key=choices[i*4+j];TextView v=action(key,j==3?(i==4?RED:WHITE):i==0?0xff454547:CARD,()->calculate(key));v.setTextSize(23);v.setPadding(0,0,0,0);slotView(line,v,h);}
+            add(line);
+        }
+    }
+    void pick(boolean audio){
+        try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(audio?"audio/*":"image/*"),audio?22:23);}
+        catch(Exception e){notice("ファイル選択を開けません");}
+    }
+    File pictureDir(){File f=new File(getFilesDir(),"images");f.mkdirs();return f;}
+    Bitmap photoBitmap(String name,int limit){
+        if(!name.matches("[0-9]+[.]jpg"))return null;
+        try{return decode(ImageDecoder.createSource(new File(pictureDir(),name)),limit);}catch(Exception e){return null;}
+    }
+    Bitmap decode(ImageDecoder.Source s,int limit)throws IOException{
+        return ImageDecoder.decodeBitmap(s,(decoder,info,src)->{
+            int w=info.getSize().getWidth(),h=info.getSize().getHeight();int max=Math.max(w,h);
+            if(max>limit)decoder.setTargetSize(Math.max(1,(int)(w*(double)limit/max)),Math.max(1,(int)(h*(double)limit/max)));
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+        });
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request==LauncherController.HOME_REQUEST||request==LauncherController.FACE_REQUEST){
+            controller.result(request,result,data);return;
+        }
+        if(result!=RESULT_OK||data==null||data.getData()==null)return;
+        Uri uri=data.getData();if(!"content".equals(uri.getScheme()))return;
+        if(request==22){
+            String label="マイミュージック";
+            try(android.database.Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
+                if(c!=null&&c.moveToFirst())label=c.getString(0);
+            }catch(Exception ignored){}
+            tracks.add(uri);musicNames.add(label==null?"マイミュージック":label);play(tracks.size()-1);music();
+        }else if(request==23){
+            worker.execute(()->{
+                try{saveImage(decode(ImageDecoder.createSource(getContentResolver(),uri),2400));}
+                catch(Exception e){handler.post(()->notice("写真を開けませんでした"));}
+            });
+        }
+    }
+    void saveImage(Bitmap b){
+        File file=new File(pictureDir(),System.currentTimeMillis()+".jpg");
+        try(OutputStream out=new FileOutputStream(file)){
+            if(!b.compress(Bitmap.CompressFormat.JPEG,94,out))throw new IOException();
+            handler.post(()->{if(isDestroyed())return;notice("写真に保存しました");if("gallery".equals(current))gallery();});
+        }catch(Exception e){file.delete();handler.post(()->notice("保存できませんでした"));}
+    }
+    void gallery(){
+        screen("gallery");add(row(action("＋ 写真を追加",WHITE,()->pick(false)),button("壁紙の色",this::settings)));
+        String[] pictures=pictureDir().list();if(pictures==null||pictures.length==0){
+            add(txt("選んだ画像のコピーをアプリ内に保存します。写真をタップして壁紙にできます。",15,MID));return;
+        }
+        Arrays.sort(pictures,Collections.reverseOrder());int n=0;LinearLayout l=null;
+        for(String name:pictures){
+            if(n++%3==0){l=box(true);add(l,dp(124));}
+            ImageView img=new ImageView(this);img.setBackground(shape(CARD,22));img.setClipToOutline(true);img.setScaleType(ImageView.ScaleType.CENTER_CROP);img.setContentDescription("写真を開く");
+            img.setOnClickListener(v->photo(name));slotView(l,img,MATCH);
+            worker.execute(()->{Bitmap b=photoBitmap(name,410);handler.post(()->{if(!isDestroyed()&&img.isAttachedToWindow())img.setImageBitmap(b);});});
+        }
+        if(l!=null)while(l.getChildCount()<3)slotView(l,new View(this),MATCH);
+    }
+    void photo(String name){
+        screen("photo","写真");parentPage="gallery";
+        ImageView img=new ImageView(this);img.setScaleType(ImageView.ScaleType.FIT_CENTER);img.setImageBitmap(photoBitmap(name,2048));add(img,Math.max(dp(200),root.getHeight()-dp(197)));
+        add(row(action("壁紙にする",WHITE,()->{put("photo",name);wallpaper(4);}),button("削除",()->confirm("アプリ内のコピーを削除しますか？",()->{
+            if(new File(pictureDir(),name).delete()){
+                if(name.equals(get("photo",""))){put("photo","");if(opt("wall",0)==4)num("wall",0);home.clearBackground();}
+                parentPage="";gallery();
+            }else notice("削除できませんでした");
+        }))));
+    }
+    int ink=1;
+    void drawing(){
+        screen("dot");DotPad pad=new DotPad();int side=Math.min(Math.min(root.getWidth()-dp(40),dp(500)),Math.max(dp(210),root.getHeight()-dp(233)));
+        body.addView(pad,side,side);LinearLayout l=box(true);l.setPadding(0,dp(12),0,0);
+        for(int i=0;i<4;i++){
+            int k=i;TextView t=action(i==0?"消す":i==1?"白":i==2?"赤":"灰",pad.colors[k],()->{ink=k;for(int j=0;j<4;j++)l.getChildAt(j).setAlpha(j==ink?1f:.54f);});
+            t.setAlpha(i==ink?1f:.54f);slotView(l,t,dp(46));
+        }
+        add(l);add(row(button("戻す",pad::undo),button("クリア",pad::clear),action("写真に保存",WHITE,()->{
+            Bitmap copy=Bitmap.createBitmap(960,960,Bitmap.Config.ARGB_8888);pad.paint(new Canvas(copy),960);worker.execute(()->saveImage(copy));
+        })));
+    }
+    final class DotPad extends View{
+        static final int SIZE=16;
+        final int[] colors={0xff363638,WHITE,RED,0xff99999c};
+        final ArrayDeque<char[]> undo=new ArrayDeque<>();
+        char[] points=get("drawing",new String(new char[256]).replace((char)0,'0')).toCharArray();
+        Paint p=new Paint(1);int last=-1;
+        DotPad(){super(MainActivity.this);setContentDescription("16 × 16 ドット絵");}
+        void save(){put("drawing",new String(points));invalidate();}
+        void remember(){if(undo.size()>32)undo.removeLast();undo.push(points.clone());}
+        void undo(){if(!undo.isEmpty()){points=undo.pop();save();}}
+        void clear(){remember();Arrays.fill(points,'0');save();}
+        void paint(Canvas c,int size){
+            c.drawColor(0xff1d1d1e);float step=size/16f;
+            for(int i=0;i<256;i++){p.setColor(colors[points[i]-'0']);c.drawCircle(((i%16)+.5f)*step,(i/16+.5f)*step,step*.39f,p);}
+        }
+        @Override protected void onDraw(Canvas c){paint(c,getWidth());}
+        @Override public boolean onTouchEvent(MotionEvent e){
+            int act=e.getActionMasked();if(act==MotionEvent.ACTION_DOWN){getParent().requestDisallowInterceptTouchEvent(true);remember();last=-1;}
+            int x=Math.max(0,Math.min(15,(int)(e.getX()*SIZE/getWidth()))),y=Math.max(0,Math.min(15,(int)(e.getY()*SIZE/getHeight())));
+            if(last>=0){
+                int a=last%16,b=last/16,len=Math.max(Math.abs(x-a),Math.abs(y-b));
+                for(int j=1;j<len;j++)points[Math.round(a+(x-a)*j/(float)len)+16*Math.round(b+(y-b)*j/(float)len)]=(char)('0'+ink);
+            }
+            last=x+y*16;points[last]=(char)('0'+ink);invalidate();
+            if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){getParent().requestDisallowInterceptTouchEvent(false);last=-1;save();}return true;
+        }
+    }
+}

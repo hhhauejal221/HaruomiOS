@@ -1,0 +1,6 @@
+<resources>
+    <style name="HaruTheme" parent="HaruBase">
+        <item name="android:windowSplashScreenBackground">#101011</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/haru</item>
+    </style>
+</resources>
