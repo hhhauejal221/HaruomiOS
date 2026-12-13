@@ -79,6 +79,7 @@ public class MainActivity extends Activity {
     FrameLayout root;
     LauncherController controller;
     GestureBar handle;
+    BarEditor barEditor;
     Dialog panel;
     boolean keyboardUp;
     private int systemEdge;
@@ -127,7 +128,10 @@ public class MainActivity extends Activity {
         root=new FrameLayout(this);root.setBackgroundColor(BG);
         motion=new PageMotion(this);
         home=new HomeView(this);root.addView(home,new FrameLayout.LayoutParams(MATCH,MATCH));
-        handle=new GestureBar(this);root.addView(handle,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
+        handle=new GestureBar(this);root.addView(handle,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.BOTTOM|Gravity.LEFT));
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(r-l!=or-ol||b-t!=ob-ot)syncBar();
+        });
         setContentView(root);
         if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
         root.setOnApplyWindowInsetsListener((v,i)->{
@@ -152,12 +156,20 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)handle.getLayoutParams();
         return p.bottomMargin+p.height;
     }
+    BarPlacement barArea(int w,int h){
+        return new BarPlacement(w,h,scale,systemEdge,false);
+    }
     void syncBar(){
         FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)handle.getLayoutParams();
-        int edge=keyboardUp?0:Math.max(dp(28),systemEdge)+(flag("highBar",false)?dp(24):0);
-        int width=dp(224),height=dp(48);
-        if(p.bottomMargin!=edge||p.width!=width||p.height!=height){
-            p.width=width;p.height=height;p.bottomMargin=edge;
+        int w=root.getWidth()-root.getPaddingLeft()-root.getPaddingRight();
+        int h=root.getHeight()-root.getPaddingTop()-root.getPaddingBottom();
+        android.util.DisplayMetrics metrics=getResources().getDisplayMetrics();
+        BarPlacement area=barArea(w>0?w:metrics.widthPixels,h>0?h:metrics.heightPixels);
+        boolean wide=GestureBar.landscape(this);
+        int edge=keyboardUp?0:area.bottom(GestureBar.savedLift(sp,wide));
+        int left=area.left(GestureBar.savedX(sp,wide));
+        if(p.bottomMargin!=edge||p.leftMargin!=left||p.width!=area.handleWidth||p.height!=area.handleHeight){
+            p.width=area.handleWidth;p.height=area.handleHeight;p.leftMargin=left;p.bottomMargin=edge;
             handle.setLayoutParams(p);
             home.invalidate();
         }
@@ -167,6 +179,21 @@ public class MainActivity extends Activity {
             int bottom=handleSpace();
             if(page.getPaddingBottom()!=bottom)page.setPadding(0,0,0,bottom);
         }
+    }
+    void editBar(){
+        if(barEditor!=null)return;
+        dismissPanel();hideKeys();BarService.stopPreview();
+        barEditor=new BarEditor(this);
+        root.addView(barEditor,new FrameLayout.LayoutParams(MATCH,MATCH));
+        if(page!=null)page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    }
+    void closeBarEditor(){
+        if(barEditor==null)return;
+        root.removeView(barEditor);barEditor=null;
+        if(page!=null)page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        syncBar();home.invalidate();
     }
     void bars(){
         boolean full=flag("full",true);syncBar();
@@ -240,6 +267,7 @@ public class MainActivity extends Activity {
         if(current.equals("drawer"))root.post(()->{if(current.equals("drawer"))drawer();});
     }
     @Override public void onBackPressed(){
+        if(barEditor!=null){closeBarEditor();return;}
         if("web".equals(current)&&browser.back())return;
         if(current.isEmpty()){if(!controller.keepHome())moveTaskToBack(true);return;}
         if(!parentPage.isEmpty()){String id=parentPage;parentPage="";open(id);}else showHome();
@@ -435,6 +463,7 @@ public class MainActivity extends Activity {
         if(getCurrentFocus()!=null)getSystemService(InputMethodManager.class).hideSoftInputFromWindow(getCurrentFocus().getWindowToken(),0);
     }
     void showHome(){
+        closeBarEditor();
         String source=current;
         leaveList();hideKeys();parentPage="";current="";select=-1;
         home.setVisibility(View.VISIBLE);home.invalidate();
@@ -474,6 +503,7 @@ public class MainActivity extends Activity {
     }
     void screen(String id){screen(id,title(id));}
     void beginPage(String id){
+        closeBarEditor();
         boolean entering=!id.equals(current);
         motion.cancel();leaveList();hideKeys();current=id;home.setVisibility(View.INVISIBLE);
         if(page!=null){page.animate().cancel();root.removeView(page);}body=null;scroll=null;
@@ -624,7 +654,7 @@ public class MainActivity extends Activity {
     void brightness(float n){WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=n;getWindow().setAttributes(p);}
     TextView pref(String id,String name,boolean def){
         boolean yes=flag(id,def);return action(name+(yes?"　ON":"　OFF"),yes?WHITE:CARD,()->{
-            sp.edit().putBoolean(id,!yes).apply();if(id.equals("full")||id.equals("handle")||id.equals("highBar")){bars();home.invalidate();}int y=scroll.getScrollY();settings();ScrollView updated=scroll;updated.post(()->updated.scrollTo(0,y));
+            sp.edit().putBoolean(id,!yes).apply();if(id.equals("full")||id.equals("handle")){bars();home.invalidate();}int y=scroll.getScrollY();settings();ScrollView updated=scroll;updated.post(()->updated.scrollTo(0,y));
         });
     }
     void wallpaper(int n){num("wall",n);home.clearBackground();showHome();}
@@ -688,6 +718,7 @@ public class MainActivity extends Activity {
         });
     }
     private void barOptions(){
+        add(button("下のバーの位置",this::editBar));
         boolean show=BarService.enabled(this);
         add(action("他のアプリでもバーを表示"+(show?"　ON":"　OFF"),show?WHITE:CARD,this::toggleExternalBar));
         barStatus=txt("",14,MID);add(barStatus);refreshBarStatus();barStatus.postDelayed(this::refreshBarStatus,900);
@@ -742,7 +773,6 @@ public class MainActivity extends Activity {
         add(txt("ホームか白いバーを下にスワイプすると開きます。アイコンを長押しすると機能名が出ます。他のアプリからは端末のクイック設定に追加した HaruomiOS からも開けます。",14,MID));
         add(pref("full","全画面表示",true));
         if(flag("full",true))add(pref("handle","下のジェスチャーバー",true));
-        if(handleEnabled()||BarService.enabled(this))add(pref("highBar","バーの位置をさらに上げる",false));
         add(txt(!flag("full",true)?"端末のナビゲーションバーを使用します。":flag("handle",true)?"白いバーをタップするか、バーに指を置いて上にスワイプします。ホームではアプリ一覧が開き、内蔵アプリからはホームに戻ります。画面の端から払うと端末のボタンが一時的に出ることがあります。":"内蔵アプリの右上にある家のボタンでホームに戻れます。",14,MID));
         heading("WALLPAPER");wallpaperChoices(false);
         add(button("自分の写真を使う",this::gallery));heading("LIQUID GLASS");
@@ -807,11 +837,11 @@ public class MainActivity extends Activity {
         add(txt("端末のロックと本人確認は Android が管理します。端末の制限により標準ロック画面が出る場合があります。",15,MID));
     }
     void about(){
-        screen("about");heading("HARUOMI OS    /    0.5.0");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        screen("about");heading("HARUOMI OS    /    0.5.1");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
         add(txt("ホームを上にスワイプするとアプリ一覧、下にスワイプするとコントロールセンターを開きます。",17,WHITE));
-        add(txt("ホームの＋でアプリを追加します。左右にスワイプしてページを切り替え、アイコンを長押しして入れ替えや取り外しができます。",16,WHITE));
+        add(txt("ホームの＋でアプリを追加します。1ページに8個まで置けて、ドックの4個は別枠です。左右にスワイプしてページを切り替え、アイコンを長押しして入れ替えや取り外しができます。",16,WHITE));
         add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));
-        add(txt("ホームの余白を長押しすると設定、ダブルタップするとロック画面を開きます。",16,WHITE));
+        add(txt("ホームの余白を長押しすると設定、ダブルタップするとロック画面を開きます。「下のバーの位置」で白いバーをドラッグして保存できます。",16,WHITE));
         add(button("HaruomiOS の設定",this::settings));
         add(exitButton());
     }

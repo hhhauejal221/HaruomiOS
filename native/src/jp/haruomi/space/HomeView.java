@@ -32,16 +32,15 @@ final class HomeView extends View {
     private float w,h,u;
     private int pressed=-1;
     private int anchor;
-    private int capacity=8;
-    int page(){return Math.min(anchor/capacity,a.slots.pages(capacity)-1);}
+    int page(){return Math.min(anchor/HomeSlots.PAGE_SIZE,a.slots.pages()-1);}
     void focusSlot(int slot){
         if(!HomeSlots.dock(slot))anchor=Math.max(0,HomeSlots.cellForSlot(slot));
         invalidate();
     }
     private void turn(int step){
         int next=page()+step;
-        if(next<0||next>=a.slots.pages(capacity))return;
-        anchor=next*capacity;
+        if(next<0||next>=a.slots.pages())return;
+        anchor=next*HomeSlots.PAGE_SIZE;
         a.tap();invalidate();
         announceForAccessibility((next+1)+" ページ目");
     }
@@ -363,13 +362,12 @@ final class HomeView extends View {
             if(portrait)widgetEnd=mid+font*1.85f;
         }
         HomeGrid grid=new HomeGrid(portrait,u,w,h,widgetEnd,bottom-dh);
-        capacity=grid.capacity;
-        int count=a.slots.pages(capacity),page=page();
-        if(anchor>=a.slots.cells())anchor=page*capacity;
+        int count=a.slots.pages(),page=page();
+        if(anchor>=a.slots.cells())anchor=page*HomeSlots.PAGE_SIZE;
         float cell=Math.min(w*(portrait?.942f:.91f),portrait?580*u:1480*u)/grid.columns;
-        int cells=Math.min(capacity,a.slots.cells()-page*capacity);
+        int cells=Math.min(HomeSlots.PAGE_SIZE,a.slots.cells()-page*HomeSlots.PAGE_SIZE);
         for(int i=0;i<cells&&grid.icon>0;i++){
-            int slot=HomeSlots.slotForCell(page*capacity+i);
+            int slot=HomeSlots.slotForCell(page*HomeSlots.PAGE_SIZE+i);
             float x=w/2+(i%grid.columns-(grid.columns-1)*.5f)*cell;
             item(c,a.slot(slot),slot,x,grid.y(i),grid.icon,true,cell);
         }

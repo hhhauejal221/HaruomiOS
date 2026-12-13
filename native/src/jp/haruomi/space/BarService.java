@@ -66,6 +66,11 @@ public final class BarService extends Service {
         }
     }
     static void changed(){if(active!=null)active.queue(90);}
+    static void stopPreview(){
+        if(active==null||!active.testing)return;
+        active.main.removeCallbacks(active.endTest);
+        active.testing=false;active.overlay.hide();
+    }
     static void hideNow(){if(active!=null)active.overlay.hide();}
     void mute(){muted=true;testing=false;sync();}
     private void queue(long delay){
@@ -124,7 +129,7 @@ public final class BarService extends Service {
             LockActivity.visible||ControlActivity.visible||(!testing&&!session())){
             overlay.hide();return;
         }
-        overlay.show(testing);
+        overlay.show();
     }
     void closePanel(){
         overlay.hide();queue(100);

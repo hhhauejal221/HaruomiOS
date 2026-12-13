@@ -1,5 +1,7 @@
 package jp.haruomi.space;
 
+import android.content.*;
+import android.content.res.Configuration;
 import android.graphics.*;
 import android.view.*;
 import android.os.Build;
@@ -19,6 +21,15 @@ final class GestureBar extends View {
         setOnClickListener(v->navigate());
         setOnLongClickListener(v->{a.tap();a.parentPage="";a.open("history");return true;});
         hold=()->{if(tracking){held=true;performLongClick();}};
+    }
+    static boolean landscape(Context c){
+        return c.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
+    }
+    static int savedX(SharedPreferences prefs,boolean wide){
+        return prefs.getInt(BarPlacement.xKey(wide),BarPlacement.CENTER);
+    }
+    static int savedLift(SharedPreferences prefs,boolean wide){
+        return prefs.getInt(BarPlacement.liftKey(wide),prefs.getBoolean("highBar",false)?24:0);
     }
     // Use the hidden bar's stable size as well, so a transient reveal won't move the dock.
     static int systemEdge(WindowInsets insets){

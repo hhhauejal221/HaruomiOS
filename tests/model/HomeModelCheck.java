@@ -13,8 +13,7 @@ public final class HomeModelCheck {
         for(int i=8;i<120;i++){
             int slot=s.add("@extra"+i);
             expect(slot==HomeSlots.slotForCell(i)&&i==HomeSlots.cellForSlot(slot));
-            expect(s.pages(16)==1+i/16);
-            expect(s.pages(8)==1+i/8);
+            expect(s.pages()==1+i/8);
             expect(s.add("@extra"+i)==slot);
             expect("@browser".equals(s.get(10)));
         }
@@ -29,10 +28,19 @@ public final class HomeModelCheck {
         for(int i=0;i<s.size();i++)copy.add(s.get(i));
         HomeSlots restored=new HomeSlots(copy);
         for(int i=0;i<copy.size();i++)expect(restored.get(i).equals(copy.get(i)));
+        expect(restored.pages()==15);
+        for(int i=119;i>=8;i--){
+            restored.remove(HomeSlots.slotForCell(i));
+            expect(restored.pages()==(i+7)/8);
+        }
+        expect(restored.pages()==1&&restored.add("@ninth")==HomeSlots.DOCK_END&&restored.pages()==2);
+        expect(restored.get(10).equals("@extra30")&&restored.get(11).equals("@new"));
         int n=0;
         for(int[] shape:new int[][]{{1440,900},{900,1440},{900,600},{600,900},{390,844},{360,740},{480,720},{1024,768},{640,360}}){
             for(float density:new float[]{1,1.5f,2,2.75f,3}){
-                for(float offset:new float[]{76,96,108,132})for(boolean weather:new boolean[]{true,false}){
+                BarPlacement placement=new BarPlacement(Math.round(shape[0]*density),Math.round(shape[1]*density),density,Math.round(56*density),false);
+                float highest=(placement.bottom(placement.maxLift)+placement.handleHeight)/density;
+                for(float offset:new float[]{76,96,108,132,highest})for(boolean weather:new boolean[]{true,false}){
                     float w=shape[0]*density,h=(shape[1]-offset)*density;
                     boolean portrait=shape[0]<=shape[1]*1.1;
                     float ts=portrait?Math.min(w*.428f,h*.5f):Math.min(w*.32f,h*.464f);
@@ -44,10 +52,9 @@ public final class HomeModelCheck {
                     float dd=portrait?Math.min(Math.min(.138f*w,.077f*h),76*density):Math.min(Math.min(.065f*w,h*.087f),78*density);
                     float bottom=h-1.42f*dd;
                     HomeGrid g=new HomeGrid(portrait,density,w,h,top,bottom);
-                    expect(g.capacity==8||g.capacity==16);
-                    if(shape[1]>=600&&shape[0]>=600)expect(g.capacity==16);
+                    expect(HomeSlots.PAGE_SIZE==8&&g.columns==(portrait?4:8));
                     expect(g.icon>0);
-                    for(int i=0;i<g.capacity;i++){
+                    for(int i=0;i<HomeSlots.PAGE_SIZE;i++){
                         expect(g.y(i)-g.icon/2>=top-0.1f);
                         expect(g.y(i)+g.icon/2+18*density<=bottom);
                         if(i>=g.columns)expect(Math.abs(g.y(i)-g.y(i-g.columns))>g.icon);
@@ -56,6 +63,6 @@ public final class HomeModelCheck {
                 }
             }
         }
-        System.out.println("PASS: upgrade, add, move, swap, remove, restore, 120 apps and "+n+" grid configurations");
+        System.out.println("PASS: upgrade, add, move, swap, remove, restore, 120 apps, 8 per page and "+n+" grid configurations");
     }
 }

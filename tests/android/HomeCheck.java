@@ -14,11 +14,12 @@ import java.util.function.BooleanSupplier;
 /** Runs in a separate SDK instrumentation APK, never packaged with the launcher. */
 public final class HomeCheck extends Instrumentation {
     MainActivity a;
-    private boolean screenshots,overlayOnly,featuresOnly;
+    private boolean screenshots,overlayOnly,featuresOnly,positionOnly;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         screenshots=b!=null&&Boolean.parseBoolean(b.getString("screenshots"));
         overlayOnly=b!=null&&"true".equals(b.getString("overlay"));
+        positionOnly=b!=null&&"true".equals(b.getString("position"));
         featuresOnly=b!=null&&"true".equals(b.getString("features"));
         start();
     }
@@ -68,7 +69,7 @@ public final class HomeCheck extends Instrumentation {
     }
     boolean barReady(){
         return a.handle.isShown()&&a.handle.getHeight()==a.dp(48)&&!a.handle.isLayoutRequested()
-            &&a.root.getHeight()-a.handle.getBottom()>=Math.max(a.dp(28),GestureBar.systemEdge(a.root.getRootWindowInsets()));
+            &&a.root.getHeight()-a.handle.getBottom()>=GestureBar.systemEdge(a.root.getRootWindowInsets());
     }
     void doubleTap(View v){
         long t=SystemClock.uptimeMillis()-220;float x=v.getWidth()*.5f,y=v.getHeight()*.46f;
@@ -154,12 +155,67 @@ public final class HomeCheck extends Instrumentation {
         }
     }
     private View findButton(View v,String label){
-        if(label.equals(v.getContentDescription()))return v;
+        if(label.equals(v.getContentDescription())||v instanceof TextView&&label.contentEquals(((TextView)v).getText()))return v;
         if(v instanceof ViewGroup){
             ViewGroup g=(ViewGroup)v;
             for(int i=0;i<g.getChildCount();i++){View b=findButton(g.getChildAt(i),label);if(b!=null)return b;}
         }
         return null;
+    }
+    private void checkPosition() throws Exception {
+        until(this::barReady,"Bottom bar above system gestures");
+        boolean wide=GestureBar.landscape(a);
+        String kx=BarPlacement.xKey(wide),ky=BarPlacement.liftKey(wide);
+        int oldX=a.sp.getInt(kx,-1),oldLift=a.sp.getInt(ky,-100);
+        int otherX=GestureBar.savedX(a.sp,!wide),otherLift=GestureBar.savedLift(a.sp,!wide);
+        int baseTop=a.handle.getTop(),baseLeft=a.handle.getLeft();
+        try{
+            runOnMainSync(()->{
+                a.sp.edit().putInt(kx,BarPlacement.CENTER).putInt(ky,0).apply();
+                a.open("settings");
+            });
+            until(()->barReady()&&findButton(a.page,"下のバーの位置")!=null,"Bar position in settings");
+            int startTop=a.handle.getTop(),startLeft=a.handle.getLeft();
+            int move=Math.min(startLeft,a.dp(60));
+            int lift=Math.min(36,a.barArea(a.root.getWidth(),a.root.getHeight()-a.root.getPaddingBottom()).maxLift);
+            runOnMainSync(()->findButton(a.page,"下のバーの位置").performClick());
+            until(()->a.barEditor!=null&&a.barEditor.getHeight()>0&&findButton(a.barEditor,"保存").isShown(),"Bar editor visible");
+            shot(a,"Position");
+            runOnMainSync(()->{
+                long t=SystemClock.uptimeMillis()-180;
+                float x=startLeft+a.handle.getWidth()*.5f,y=startTop+a.handle.getHeight()*.5f;
+                emit(a.root,0,x,y,t,t);
+                emit(a.root,2,x+move,y-a.dp(lift),t,t+90);
+                emit(a.root,1,x+move,y-a.dp(lift),t,t+180);
+                if(a.sp.getInt(kx,-1)!=BarPlacement.CENTER||a.sp.getInt(ky,-1)!=0)throw new AssertionError("Unsaved drag changed prefs");
+                findButton(a.barEditor,"保存").performClick();
+            });
+            until(()->barReady()&&a.barEditor==null&&a.handle.getTop()==startTop-a.dp(lift)
+                &&Math.abs(a.handle.getLeft()-startLeft-move)<=2&&a.page.getPaddingBottom()==a.handleSpace(),
+                "Drag, save, hit area and page padding");
+            int dragX=a.handle.getLeft(),dragY=a.handle.getTop();
+            runOnMainSync(()->findButton(a.page,"下のバーの位置").performClick());
+            until(()->a.barEditor!=null&&a.barEditor.getHeight()>0,"Reopen position editor");
+            runOnMainSync(()->{
+                findButton(a.barEditor,"この向きを初期位置に戻す").performClick();
+                a.onBackPressed();
+            });
+            until(()->barReady()&&a.handle.getLeft()==dragX&&a.handle.getTop()==dragY&&a.barEditor==null,
+                "Cancel discards reset");
+            runOnMainSync(()->useBar(true));
+            until(()->barReady()&&a.home.isShown()&&a.current.isEmpty()&&a.handle.getLeft()==dragX
+                &&a.handle.getTop()==dragY,"Gesture works at saved position on return home");
+            if(GestureBar.savedX(a.sp,!wide)!=otherX||GestureBar.savedLift(a.sp,!wide)!=otherLift)
+                throw new AssertionError("Other orientation changed");
+        }finally{
+            runOnMainSync(()->{
+                SharedPreferences.Editor write=a.sp.edit();
+                if(oldX<0)write.remove(kx);else write.putInt(kx,oldX);
+                if(oldLift< -16)write.remove(ky);else write.putInt(ky,oldLift);
+                write.apply();a.closeBarEditor();a.syncBar();a.home.invalidate();
+            });
+        }
+        until(()->barReady()&&a.handle.getTop()==baseTop&&a.handle.getLeft()==baseLeft,"Bar restored");
     }
     @Override public void onStart(){
         Bundle report=new Bundle();
@@ -169,17 +225,8 @@ public final class HomeCheck extends Instrumentation {
             until(()->a.resumed&&a.loaded&&a.home.readyForInput(),"Home and Android apps loaded");
             if(featuresOnly){checkFeatures();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(overlayOnly){checkOverlay();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
-            until(this::barReady,"Bottom bar above system gestures");
-            progress("Bar center at "+(a.handle.getLeft()+a.handle.getWidth()/2)+", "+(a.handle.getTop()+a.handle.getHeight()/2));
-            int baseTop=a.handle.getTop();
-            boolean originalHigh=a.flag("highBar",false);
-            try{
-                runOnMainSync(()->{a.sp.edit().putBoolean("highBar",!originalHigh).apply();a.syncBar();});
-                until(()->barReady()&&a.handle.getTop()==baseTop+(originalHigh?a.dp(24):-a.dp(24)),"Extra lift");
-            }finally{
-                runOnMainSync(()->{a.sp.edit().putBoolean("highBar",originalHigh).apply();a.syncBar();});
-            }
-            until(()->barReady()&&a.handle.getTop()==baseTop,"Bar height restored");
+            checkPosition();
+            if(positionOnly){report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             shot(a,"Home");
             runOnMainSync(this::controlsFromBar);
             until(()->a.panel!=null&&a.panel.isShowing()&&find(a.panel.getWindow().getDecorView(),ControlPanel.class)!=null,"Bar opens controls");

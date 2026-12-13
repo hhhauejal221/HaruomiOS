@@ -4,6 +4,7 @@ import java.util.*;
 
 /** Maps grid cells around the four dock entries used since 0.3. Saved positions stay stable. */
 final class HomeSlots {
+    static final int PAGE_SIZE=8;
     static final int ADD=-2, BROWSE=-1, DOCK_START=8, DOCK_END=12;
     static final String[] DEFAULTS={"clock","cal","gallery","calc","notes","music","dot","settings","web","camera","todo","history"};
     private final ArrayList<String> entries=new ArrayList<>();
@@ -21,7 +22,7 @@ final class HomeSlots {
     int size(){return entries.size();}
     String get(int slot){return entries.get(slot);}
     int cells(){return entries.size()-(DOCK_END-DOCK_START);}
-    int pages(int capacity){return (cells()+capacity-1)/capacity;}
+    int pages(){return (cells()+PAGE_SIZE-1)/PAGE_SIZE;}
     int indexOf(String id){return entries.indexOf(id);}
     Set<String> snapshot(){return new HashSet<>(entries);}
     int add(String id){

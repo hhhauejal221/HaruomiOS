@@ -29,7 +29,22 @@ final class ExternalBar {
         KeyguardManager guard=service.getSystemService(KeyguardManager.class);
         return guard!=null&&!guard.isKeyguardLocked()&&BarService.enabled(service)&&!LockActivity.visible;
     }
-    void show(boolean preview){
+    private BarPlacement placement(){
+        android.util.DisplayMetrics display=ui.getResources().getDisplayMetrics();
+        int width=display.widthPixels,height=display.heightPixels;
+        if(Build.VERSION.SDK_INT>=30){
+            try{
+                WindowMetrics metrics=wm.getCurrentWindowMetrics();
+                Rect bounds=metrics.getBounds();
+                Insets safe=metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                width=bounds.width()-safe.left-safe.right;
+                height=bounds.height()-safe.top-safe.bottom;
+            }catch(RuntimeException ignored){} // Use display metrics on older vendor implementations.
+        }
+        return new BarPlacement(width,height,display.density,0,true);
+    }
+    void show(){
         if(panel!=null||view!=null&&view.isAttachedToWindow())return;
         try{
             Context context=service;
@@ -42,11 +57,16 @@ final class ExternalBar {
             ui=new ContextThemeWrapper(context,android.R.style.Theme_Material_NoActionBar);
             int flags=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
             WindowManager.LayoutParams p=new WindowManager.LayoutParams(dp(182),dp(46),TYPE,flags,PixelFormat.TRANSLUCENT);
-            p.gravity=Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM;p.setTitle("HaruomiOS - Home bar");
-            // Keep normal system insets, especially the HyperOS tablet taskbar.
-            p.y=dp(preview?100:16)+(service.getSharedPreferences("haruomi",0).getBoolean("highBar",false)?dp(24):0);
+            p.gravity=Gravity.LEFT|Gravity.BOTTOM;p.setTitle("HaruomiOS - Home bar");
+            SharedPreferences prefs=service.getSharedPreferences("haruomi",0);
+            boolean wide=GestureBar.landscape(ui);
+            BarPlacement area=placement();
+            // Preserve the system taskbar inset and align the white line, not the whole window.
+            int lineCenter=(p.width-dp(44)-dp(6))/2;
+            p.x=area.overlayLeft(GestureBar.savedX(prefs,wide),p.width,lineCenter);
+            p.y=area.bottom(GestureBar.savedLift(prefs,wide));
             android.widget.LinearLayout line=new android.widget.LinearLayout(ui);
-            line.setGravity(Gravity.CENTER);
+            line.setGravity(Gravity.CENTER);line.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
             line.addView(new Handle(ui),dp(130),dp(38));
             android.widget.ImageButton button=new android.widget.ImageButton(ui);
             button.setImageResource(ControlPanel.icon(ui,"controls"));button.setColorFilter(0xffffffff);
