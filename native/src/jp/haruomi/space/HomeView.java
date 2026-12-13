@@ -30,6 +30,11 @@ final class HomeView extends View {
     private Calendar now;
 
     private float w,h,u;
+    private boolean islandVisible;
+    void reserveIsland(boolean visible){
+        if(islandVisible==visible)return;
+        islandVisible=visible;invalidate();
+    }
     private int pressed=-1;
     private final HomeSwipe swipe;
     int page(){return swipe.page();}
@@ -282,7 +287,7 @@ final class HomeView extends View {
     private void player(Canvas c,float right,float top,float width){
         float left=right-width,ph=width*.409f,middle=top+ph/2;
         RectF box=new RectF(left,top,right,top+ph);glass(c,box,ph*.27f);
-        hit("music",left,top,width,ph);
+        hit(a.remoteMusic()?"sessionMusic":"music",left,top,width,ph);
         float rad=ph*.376f,x=left+ph*.50f;
         rectPaint(Color.BLACK);
         p.setShader(new SweepGradient(x,middle,new int[]{0xff111112,0xff373739,0xff101010,0xff434345,0xff0c0c0d,0xff333334,0xff111111},null));
@@ -290,13 +295,17 @@ final class HomeView extends View {
         for(int i=5;i<14;i++)c.drawCircle(x,middle,rad*i/14,p);
         rectPaint(RED);c.drawCircle(x,middle,rad*.29f,p);rectPaint(D);c.drawCircle(x,middle,rad*.053f,p);
         float cx=left+width*.69f;
-        String name=a.songName();type.setTextSize(ph*.196f);type.setTypeface(Typeface.DEFAULT_BOLD);
+        String name=a.remoteMusic()?a.media.title:a.songName();type.setTextSize(ph*.196f);type.setTypeface(Typeface.DEFAULT_BOLD);
         label(c,TextUtils.ellipsize(name,type,width*.48f,TextUtils.TruncateAt.END).toString(),cx,top+ph*.33f,ph*.188f,WHITE,true,true);
         for(int j=-1;j<=1;j++){
             float xx=cx+width*.173f*j,yy=top+ph*.654f;
             if(j==0){rectPaint(WHITE);c.drawCircle(xx,yy,ph*.194f,p);}
-            pic(c,j==-1?"prev":j==1?"next":a.playing()?"pause":"play",xx,yy,ph*.22f,j!=0);
-            hit(j==-1?"prev":j==1?"next":"play",xx-width*.083f,top+ph*.394f,width*.166f,ph*.60f);
+            String key=j==-1?"prev":j==1?"next":"play";
+            boolean enabled=!a.remoteMusic()||a.media.can(key);
+            int layer=enabled?-1:c.saveLayerAlpha(xx-ph*.18f,yy-ph*.18f,xx+ph*.18f,yy+ph*.18f,85);
+            pic(c,j==0&&a.musicPlaying()?"pause":key,xx,yy,ph*.22f,j!=0);
+            if(!enabled)c.restoreToCount(layer);
+            hit(key,xx-width*.083f,top+ph*.394f,width*.166f,ph*.60f);
         }
     }
     @Override protected void onDraw(Canvas c){
@@ -318,27 +327,31 @@ final class HomeView extends View {
         h-=Math.max(h*.042f,Math.max(a.handleSpace(),10*u));
         if(h<1)return;
         float bar=Math.min(Math.max(h*.029f,18*u),31*u),side=w*.027f;
+        // Share the status row on tablets. On phones keep a separate row over the same wallpaper.
+        boolean inline=islandVisible&&w>=680*u;
+        float gap=islandVisible&&!inline?55*u:0;
+        bar=inline?Math.max(bar,28*u):bar+gap;
         rectPaint(RED);c.drawCircle(side+5*u,bar,3.7f*u,p);
         float brand=Math.min(105*u,w*.287f);
         matrix(c,"HARUOMI OS",side+17*u,bar-brand*.06f,brand,true);
-        hit("about",0,0,side+brand+28*u,bar*2.2f);
+        hit("about",0,gap,side+brand+28*u,(bar-gap)*2.2f);
         String status=a.percent();
         label(c,status,w-side-49*u,bar+4.5f*u,13*u,WHITE,true,true);
         pic(c,"down",w-side-9*u,bar,16*u,true);
         boolean narrow=w<420*u;
         if(!narrow&&a.wifi)pic(c,"radio",w-side-82*u,bar,17*u,true);
         float bellX=w-side-(narrow?99:131)*u;
-        hit("quick",bellX+22*u,0,w-bellX-22*u,bar*2.2f);
-        bell(c,bellX,bar);hit("notices",bellX-22*u,0,44*u,bar+24*u);
-        float addX=w/2;
+        hit("quick",bellX+22*u,gap,w-bellX-22*u,(bar-gap)*2.2f);
+        bell(c,bellX,bar);hit("notices",bellX-22*u,gap,44*u,bar-gap+24*u);
+        float addX=inline?w/2-157*u:w/2;
         rectPaint(0x6e101014);c.drawCircle(addX,bar,14*u,p);
         rectPaint(0x88ffffff);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(u);
         c.drawCircle(addX,bar,14*u,p);
         rectPaint(WHITE);p.setStrokeWidth(1.9f*u);p.setStrokeCap(Paint.Cap.ROUND);
         c.drawLine(addX-6*u,bar,addX+6*u,bar,p);c.drawLine(addX,bar-6*u,addX,bar+6*u,p);
-        hit("add",addX-24*u,0,48*u,bar+22*u);
+        hit("add",addX-24*u,gap,48*u,bar-gap+22*u);
         float left=w*(portrait?.055f:.075f),ts=portrait?Math.min(w*.428f,h*.50f):Math.min(w*.32f,h*.464f);
-        float y0=Math.max(bar*2.25f,h*.117f);
+        float y0=Math.max((bar-gap)*2.25f+gap,h*.117f);
         matrix(c,clock,left,y0,ts,false);
         float fs=Math.min(u*23,Math.max(u*13,Math.min(w*.037f,h*.026f)));
         label(c,dow,left,y0+ts*.319f+1.58f*fs,fs,RED,false,true);

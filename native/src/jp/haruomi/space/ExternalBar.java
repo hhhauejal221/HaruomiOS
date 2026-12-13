@@ -13,6 +13,26 @@ final class ExternalBar {
     private final BarService service;
     private WindowManager wm;
     private View view,panel;
+    private MusicSessions music;
+    private HaruIsland island;
+    private void detachIsland(){
+        MusicSessions old=music;music=null;
+        remove(island);island=null;
+        if(old!=null)old.stop();
+    }
+    private void updateIsland(){
+        if(music==null||!music.active()||view==null||!available()){
+            remove(island);island=null;return;
+        }
+        if(island!=null){island.update();return;}
+        try{
+            island=new HaruIsland(ui,null,music);island.update();
+            int flags=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+            WindowManager.LayoutParams p=new WindowManager.LayoutParams(-2,-2,TYPE,flags,PixelFormat.TRANSLUCENT);
+            p.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;p.y=dp(5);p.setTitle("Haru Island");
+            wm.addView(island,p);
+        }catch(RuntimeException denied){remove(island);island=null;}
+    }
     private Context ui;
     private static final int TYPE=WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
     ExternalBar(BarService host){service=host;}
@@ -23,7 +43,7 @@ final class ExternalBar {
         if(target!=null&&wm!=null)try{wm.removeViewImmediate(target);}catch(RuntimeException ignored){}
     }
     void hide(){
-        remove(panel);remove(view);panel=null;view=null;wm=null;ui=null;
+        detachIsland();remove(panel);remove(view);panel=null;view=null;wm=null;ui=null;
     }
     private boolean available(){
         KeyguardManager guard=service.getSystemService(KeyguardManager.class);
@@ -78,6 +98,10 @@ final class ExternalBar {
             slot.leftMargin=dp(6);line.addView(button,slot);
             if(BarKeyboard.enabled(prefs))BarKeyboard.watchOverlay(line,wm,p);
             wm.addView(line,p);view=line;
+            if(prefs.getBoolean("island",true)&&prefs.getBoolean("floatingIsland",false)
+                    &&prefs.getBoolean("mediaSessions",false)){
+                music=new MusicSessions(ui,this::updateIsland);music.start();
+            }
         }catch(RuntimeException denied){
             hide();notice("バーを表示できません。端末で「他のアプリの上に表示」を確認してください");
         }
@@ -89,7 +113,7 @@ final class ExternalBar {
             ControlPanel sheet=new ControlPanel(ui,service::closePanel);
             WindowManager.LayoutParams p=new WindowManager.LayoutParams(-1,-1,TYPE,0,PixelFormat.TRANSLUCENT);
             p.setTitle("HaruomiOS - Controls");
-            wm.addView(sheet,p);panel=sheet;remove(view);view=null;
+            wm.addView(sheet,p);panel=sheet;detachIsland();remove(view);view=null;
         }catch(RuntimeException unavailable){
             try{service.startActivity(ControlActivity.intent(service));}
             catch(RuntimeException denied){notice("端末のクイック設定から HaruomiOS を開いてください");}

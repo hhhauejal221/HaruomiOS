@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
     CloudPhotos cloudPhotos;
     HaruBrowser browser;
     NotificationCenter notifications;
-    void leaveList(){notifications.leave();if("web".equals(current))browser.hide();devicePhotos.detach();listing++;results=null;filter=null;}
+    void leaveList(){settingsPanel=null;notifications.leave();if("web".equals(current))browser.hide();devicePhotos.detach();listing++;results=null;filter=null;}
     final class AppImage extends ImageView {
         final ComponentName target;
         final int version;
@@ -80,6 +80,26 @@ public class MainActivity extends Activity {
     FrameLayout root;
     LauncherController controller;
     GestureBar handle;
+    MusicSessions media;
+    HaruIsland island;
+    boolean remoteMusic(){return media.active()&&(!playing()||media.playing);}
+    boolean musicPlaying(){return remoteMusic()?media.playing:playing();}
+    void refreshIsland(){
+        if(resumed)media.start();else media.stop();
+        home.invalidate();island.update();
+    }
+    String mediaStatus(){
+        if(!LockNotifications.allowed(this))return "通知へのアクセスが必要です";
+        return media.active()?media.app+" と連携中":"許可済み。音楽アプリで再生してください";
+    }
+    void islandSpace(boolean visible){
+        home.reserveIsland(visible);
+        if(page!=null)reserve(page,visible?dp(56):0);
+    }
+    private void reserve(View v,int inset){
+        FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)v.getLayoutParams();
+        if(p.topMargin!=inset){p.topMargin=inset;v.setLayoutParams(p);}
+    }
     BarEditor barEditor;
     Dialog panel;
     boolean keyboardUp;
@@ -109,6 +129,7 @@ public class MainActivity extends Activity {
             }}
             if(current.equals("clock")&&timerDisplay!=null)updateClock();
             if(current.equals("music"))updateAudio();
+            island.update();
             int min=Calendar.getInstance().get(Calendar.MINUTE);
             if(min!=lastMinute){lastMinute=min;refreshStatus();Weather.refresh(sp,false);home.invalidate();}
             handler.postDelayed(this,tab==1&&current.equals("clock")&&swStart!=0?90:500);
@@ -131,6 +152,13 @@ public class MainActivity extends Activity {
         motion=new PageMotion(this);
         home=new HomeView(this);root.addView(home,new FrameLayout.LayoutParams(MATCH,MATCH));
         handle=new GestureBar(this);root.addView(handle,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.BOTTOM|Gravity.LEFT));
+        media=new MusicSessions(this,()->{
+            if(media.playing&&playing())mp.pause();
+            home.invalidate();island.update();
+        });
+        island=new HaruIsland(this,this);
+        FrameLayout.LayoutParams floating=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+        floating.topMargin=dp(4);root.addView(island,floating);
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(r-l!=or-ol||b-t!=ob-ot)syncBar();
         });
@@ -185,6 +213,7 @@ public class MainActivity extends Activity {
             handle.setVisibility(wanted);
             home.invalidate();
         }
+        if(island!=null)island.update();
         if(page!=null){
             int bottom=handleSpace();
             if(page.getPaddingBottom()!=bottom)page.setPadding(0,0,0,bottom);
@@ -193,7 +222,7 @@ public class MainActivity extends Activity {
     void editBar(){
         if(barEditor!=null)return;
         dismissPanel();hideKeys();BarService.stopPreview();
-        barEditor=new BarEditor(this);
+        barEditor=new BarEditor(this);island.update();
         root.addView(barEditor,new FrameLayout.LayoutParams(MATCH,MATCH));
         if(page!=null)page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -242,7 +271,7 @@ public class MainActivity extends Activity {
     @Override protected void onStart(){super.onStart();wakeClock.start();}
     @Override protected void onResume(){
         super.onResume();resumed=true;quietHandoff=false;controller.resume();
-        if("face".equals(current))faceSettings();
+        refreshIsland();
         notifications.resume();
         if(waitingOverlay){
             waitingOverlay=false;
@@ -254,7 +283,7 @@ public class MainActivity extends Activity {
             sp.edit().putBoolean("externalBar",false).apply();settings();
         }
         BarService.resume(this);
-        if("settings".equals(current))refreshBarStatus();
+        if(settingsPanel!=null)settingsPanel.refresh();
         if(appReturn){appReturn=false;if(current.isEmpty())motion.land();else if(page!=null)motion.enter(page);}
         Weather.start(home,sp);
         devicePhotos.resume();cloudPhotos.resume();browser.resume();
@@ -266,9 +295,9 @@ public class MainActivity extends Activity {
         catch(RuntimeException failed){quietHandoff=false;throw failed;}
     }
     @Override protected void onPause(){
-        notifications.pause();home.stopPaging();
+        notifications.pause();home.stopPaging();resumed=false;media.stop();island.collapse();island.update();
         BarService.leave(quietHandoff||waitingOverlay||isChangingConfigurations());
-        browser.pause();Weather.stop(home);devicePhotos.detach();wakeClock.pause();resumed=false;handler.removeCallbacks(ticker);if(playing())mp.pause();super.onPause();
+        browser.pause();Weather.stop(home);devicePhotos.detach();wakeClock.pause();handler.removeCallbacks(ticker);if(playing())mp.pause();super.onPause();
     }
     @Override protected void onStop(){
         wakeClock.stop();
@@ -284,6 +313,8 @@ public class MainActivity extends Activity {
     }
     @Override public void onBackPressed(){
         if(barEditor!=null){closeBarEditor();return;}
+        if(island.collapse())return;
+        if(settingsPanel!=null&&settingsPanel.back())return;
         if("web".equals(current)&&browser.back())return;
         if(current.isEmpty()){if(!controller.keepHome())moveTaskToBack(true);return;}
         if(!parentPage.isEmpty()){String id=parentPage;parentPage="";open(id);}else showHome();
@@ -368,12 +399,12 @@ public class MainActivity extends Activity {
         for(int i=slots.size()-1;i>=0;i--)if(i<slots.size()&&isHidden(slot(i)))slots.remove(i);
         recent.removeIf(this::isHidden);
         sp.edit().putStringSet("hidden",new HashSet<>(hidden)).putString("recent",TextUtils.join(",",recent)).apply();
-        saveSlots();showHome();
+        refreshIsland();saveSlots();showHome();
         notice("非表示にしました。設定から戻せます");
     }
     void restoreApp(String id){
         hidden.remove(hiddenKey(id));
-        sp.edit().putStringSet("hidden",new HashSet<>(hidden)).apply();
+        sp.edit().putStringSet("hidden",new HashSet<>(hidden)).apply();refreshIsland();
     }
     void hiddenApps(){
         parentPage="settings";screen("hidden","非表示のアプリ");
@@ -444,6 +475,8 @@ public class MainActivity extends Activity {
         }
     }
     void open(String key){
+        if("sessionMusic".equals(key)){if(remoteMusic())media.open();return;}
+        if(remoteMusic()&&("prev".equals(key)||"next".equals(key)||"play".equals(key))){media.command(key);return;}
         if("gallery".equals(key)&&cloudPhotos.openHome())return;
         if(key.startsWith("@")){
             if(isHidden(key))return;
@@ -482,7 +515,7 @@ public class MainActivity extends Activity {
     }
     void showHome(){
         closeBarEditor();
-        String source=current;
+        String source=current;settingsSection=null;island.collapse();
         leaveList();hideKeys();parentPage="";current="";select=-1;
         home.setVisibility(View.VISIBLE);home.invalidate();
         if(page!=null){motion.close(page,source);page=null;body=null;scroll=null;}
@@ -527,6 +560,7 @@ public class MainActivity extends Activity {
         if(page!=null){page.animate().cancel();root.removeView(page);}body=null;scroll=null;
         page=box(false);page.setGravity(Gravity.TOP);page.setBackgroundColor(BG);
         root.addView(page,new FrameLayout.LayoutParams(MATCH,MATCH));handle.bringToFront();syncBar();
+        island.bringToFront();island.collapse();island.update();
         if(entering)motion.enter(page);
     }
     void screen(String id,String title){
@@ -670,14 +704,6 @@ public class MainActivity extends Activity {
             :button("元のホームへ",()->{showHome();moveTaskToBack(true);});
     }
     void brightness(float n){WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=n;getWindow().setAttributes(p);}
-    TextView pref(String id,String name,boolean def){
-        boolean yes=flag(id,def);return action(name+(yes?"　ON":"　OFF"),yes?WHITE:CARD,()->{
-            sp.edit().putBoolean(id,!yes).apply();
-            if(id.equals(BarKeyboard.PREF))BarService.stopPreview();
-            if(id.equals("full")||id.equals("handle")||id.equals(BarKeyboard.PREF)){bars();home.invalidate();}
-            int y=scroll.getScrollY();settings();ScrollView updated=scroll;updated.post(()->updated.scrollTo(0,y));
-        });
-    }
     void wallpaper(int n){num("wall",n);home.clearBackground();showHome();}
     final Map<Integer,Bitmap> wallpaperThumbs=new ConcurrentHashMap<>();
     void wallpaperChoices(boolean lock){
@@ -708,20 +734,12 @@ public class MainActivity extends Activity {
             card.addView(label,new FrameLayout.LayoutParams(MATCH,dp(30),Gravity.BOTTOM));
             card.setOnClickListener(v->{
                 tap();
-                if(lock){num("clockWall",id);faceSettings();}
-                else wallpaper(id);
+                num(lock?"clockWall":"wall",id);
+                if(!lock)home.clearBackground();
+                if(settingsPanel!=null)settingsPanel.refresh();
             });
             slotView(line,card,MATCH);
         }
-    }
-    private TextView barStatus;
-    private void refreshBarStatus(){
-        if(barStatus==null||!"settings".equals(current))return;
-        boolean allowed=BarService.allowed(this),run=BarService.running();
-        String msg=!allowed?"「他のアプリの上に表示」の許可が必要です。":!flag("externalBar",false)?"端末の表示許可あり。バーはオフです。":
-            run?"表示許可あり  •  バーを実行中":"表示許可あり  •  起動中または停止中。「表示テスト」で再起動できます。";
-        if(BarService.attached())msg+="  •  表示テスト中";
-        barStatus.setText(msg);
     }
     void toggleExternalBar(){
         if(BarService.enabled(this)){BarService.disable(this);settings();return;}
@@ -737,23 +755,6 @@ public class MainActivity extends Activity {
                 catch(RuntimeException denied){waitingOverlay=false;notice("端末の設定で「他のアプリの上に表示」を検索してください");}
             }
         });
-    }
-    private void barOptions(){
-        add(button("下のバーの位置",this::editBar));
-        add(pref(BarKeyboard.PREF,"キーボード表示中はバーを隠す",true));
-        boolean show=BarService.enabled(this);
-        add(action("他のアプリでもバーを表示"+(show?"　ON":"　OFF"),show?WHITE:CARD,this::toggleExternalBar));
-        barStatus=txt("",14,MID);add(barStatus);refreshBarStatus();barStatus.postDelayed(this::refreshBarStatus,900);
-        if(show){
-            add(row(button("表示テスト",()->{
-                BarService.enable(this,true);notice("12秒間、外部アプリ用のバーを表示します");
-                barStatus.postDelayed(this::refreshBarStatus,650);barStatus.postDelayed(this::refreshBarStatus,12500);
-            }),button("端末のアプリ設定",()->launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))))));
-            add(txt("バーの右の丸いボタンか、白い線の下スワイプでコントロールセンター。タップか上スワイプでホーム、長押しで履歴。横に払うと次にホームに戻るまで隠れます。",14,MID));
-            add(txt("一部の画面では Android が重ね表示を制限します。途中で消える場合は端末のアプリ設定で省電力の制限を確認してください。",14,MID));
-            if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
-                add(button("通知からも開けるようにする",()->requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},74)));
-        }
     }
     TextView weatherLabel;
     void weatherSettings(){
@@ -777,39 +778,21 @@ public class MainActivity extends Activity {
         add(row(button("Open-Meteo",()->launch(new Intent(Intent.ACTION_VIEW,Uri.parse("https://open-meteo.com/")))),
                 button("CC BY 4.0",()->launch(new Intent(Intent.ACTION_VIEW,Uri.parse("https://creativecommons.org/licenses/by/4.0/"))))));
     }
+    SettingsPanel settingsPanel;
+    SettingsIndex.Section settingsSection;
     void settings(){
-        screen("settings");heading("LAUNCHER");
-        add(action(controller.active?"標準ホームを変更":"標準ホームにする",WHITE,controller::selectHome));
-        if(!controller.active)add(button("ホームアプリの選択画面",controller::homeSettings));
-        add(txt(controller.active?"HaruomiOS を使用中です。元に戻すには「標準ホームを変更」で元のランチャーを選びます。"
-            :"Android の確認画面で HaruomiOS を選ぶと、ホームボタンでここに戻れます。",14,MID));
-        add(button("非表示のアプリ    "+hidden.size(),this::hiddenApps));
-        add(button("ロック画面の設定",this::faceSettings));
-        add(button("通知センター",()->{parentPage="settings";notifications.open();}));
-        add(button("Google フォト連携",cloudPhotos::settings));
-        add(button("天気   /   "+(Weather.enabled(sp)?Forecast.CITIES[Weather.city(sp)]:"OFF"),()->{
-            parentPage="settings";weatherSettings();
-        }));
-        heading("CONTROL CENTER");barOptions();
-        add(button("コントロールセンター",this::quick));
-        add(button("クイック設定に追加",()->ControlTile.offer(this)));
-        add(txt("ホーム右上か白いバーを下にスワイプすると開きます。アイコンを長押しすると機能名が出ます。他のアプリからは端末のクイック設定に追加した HaruomiOS からも開けます。",14,MID));
-        add(pref("full","全画面表示",true));
-        if(flag("full",true))add(pref("handle","下のジェスチャーバー",true));
-        add(txt(!flag("full",true)?"端末のナビゲーションバーを使用します。":flag("handle",true)?"白いバーをタップするか、バーに指を置いて上にスワイプします。ホームではアプリ一覧が開き、内蔵アプリからはホームに戻ります。画面の端から払うと端末のボタンが一時的に出ることがあります。":"内蔵アプリの右上にある家のボタンでホームに戻れます。",14,MID));
-        heading("WALLPAPER");wallpaperChoices(false);
-        add(button("自分の写真を使う",this::gallery));heading("LIQUID GLASS");
-        LinearLayout line;
-        TextView level=txt("ガラスの強さ    "+opt("glass",70)+"%",16,WHITE);add(level);
-        add(slider(opt("glass",70),v->{num("glass",v);level.setText("ガラスの強さ    "+v+"%");}));
-        line=box(true);
-        for(int j=0;j<3;j++){int n=j;
-            TextView v=action(new String[]{"モノクロ","ガラス","ホワイト"}[j],opt("icons",0)==j?WHITE:CARD,()->{num("icons",n);showHome();});
-            v.setTextSize(14);v.setPadding(1,2,1,2);slotView(line,v,dp(50));
-        }
-        add(line);heading("HOME");add(pref("square","角丸のアイコン",false));add(pref("motion","アニメーション",true));add(pref("vibrate","タップの振動",true));
-        add(button("アプリの配置を戻す",()->confirm("ホームのアイコン配置を元に戻しますか？",()->{slots=new HomeSlots(Collections.emptyList());for(int i=0;i<slots.size();i++)if(isHidden(slot(i)))slots.remove(i);saveSlots();home.focusSlot(0);showHome();})));
-        add(button("HaruomiOS について",this::about));add(button("Android の設定",()->launch(new Intent(Settings.ACTION_SETTINGS))));
+        if("settings".equals(current)&&settingsPanel!=null){settingsPanel.refresh();return;}
+        if(current.isEmpty()||current.equals("drawer")||current.equals("history"))settingsSection=null;
+        if("settings".equals(parentPage))parentPage="";
+        beginPage("settings");settingsPanel=new SettingsPanel(this);
+        page.addView(settingsPanel,MATCH,MATCH);
+    }
+    void resetSlots(){
+        confirm("ホームのアイコン配置を元に戻しますか？",()->{
+            slots=new HomeSlots(Collections.emptyList());
+            for(int i=0;i<slots.size();i++)if(isHidden(slot(i)))slots.remove(i);
+            saveSlots();home.focusSlot(0);showHome();
+        });
     }
     void notificationAccess(){
         if(Build.VERSION.SDK_INT>=30)try{
@@ -821,45 +804,10 @@ public class MainActivity extends Activity {
         launch(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
     }
     void faceSettings(){
-        parentPage="settings";
-        screen("face","ロック画面");
-        add(action("時計とウィジェットを編集",WHITE,()->LockEditor.open(this)));
-        add(button("ロック画面を開く",controller::showLock));
-        boolean wake=flag("wakeClock",true);
-        add(action("消灯時に時計を準備する"+(wake?"　ON":"　OFF"),wake?WHITE:CARD,()->{
-            sp.edit().putBoolean("wakeClock",!wake).apply();faceSettings();
-        }));
-        boolean access=LockNotifications.allowed(this),requested=flag("lockAlerts",false);
-        String mode=!requested?"OFF":access?"ON":"許可待ち";
-        add(action("ロック画面に通知　"+mode,requested&&access?WHITE:CARD,()->{
-            if(requested){sp.edit().putBoolean("lockAlerts",false).apply();faceSettings();return;}
-            confirm("Android の通知へのアクセスを許可すると通知の内容を読める権限が付与されます。ロック画面にはアプリ名と件数だけを表示します。ホームの本文表示は別の設定です。通知履歴の保存や送信はしません。",()->{
-                sp.edit().putBoolean("lockAlerts",true).apply();
-                faceSettings();
-                if(!LockNotifications.allowed(this))notificationAccess();
-            });
-        }));
-        TextView status=txt(LockNotifications.status(this),15,WHITE);
-        add(status);
-        if(requested){
-            status.postDelayed(()->{
-                if(resumed&&status.isAttachedToWindow())status.setText(LockNotifications.status(this));
-            },1300);
-        }
-        if(access||requested)add(button(access?"通知へのアクセスを管理":"通知へのアクセスを許可する",this::notificationAccess));
-        add(txt("メッセージの本文と非表示アプリの通知は表示しません。通知へのアクセスの取り消しは端末の設定で行えます。",14,MID));
-        heading("WALLPAPER");wallpaperChoices(true);
-        add(button("背景を黒に戻す",()->{num("clockWall",-1);faceSettings();}));
-        for(String key:new String[]{"doubleLock","shortcuts"}){
-            String title=key.equals("doubleLock")?"ホームの余白をダブルタップ":"時計とカメラのショートカット";
-            boolean on=flag(key,true);
-            add(action(title+(on?"　ON":"　OFF"),on?WHITE:CARD,()->{sp.edit().putBoolean(key,!on).apply();faceSettings();}));
-        }
-        add(txt("消灯時に時計を準備すると、次の点灯時に HaruomiOS の時計を先に表示します。中央のボタンをタップするか、上にスワイプして戻ります。",15,MID));
-        add(txt("端末のロックと本人確認は Android が管理します。端末の制限により標準ロック画面が出る場合があります。",15,MID));
+        parentPage="";settings();settingsPanel.show(SettingsIndex.Section.LOCK);
     }
     void about(){
-        screen("about");heading("HARUOMI OS    /    0.5.3");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        screen("about");heading("HARUOMI OS    /    0.5.4");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
         add(txt("ホームを上にスワイプするとアプリ一覧。左上から下にスワイプすると通知、右上からはコントロールセンターを開きます。",17,WHITE));
         add(txt("ホームの＋でアプリを追加します。1ページに8個まで置けて、ドックの4個は別枠です。左右にスワイプしてページを切り替え、アイコンを長押しして入れ替えや取り外しができます。",16,WHITE));
         add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));
@@ -908,10 +856,10 @@ public class MainActivity extends Activity {
             elapsed.setText(duration(cur/1000)+"    /    "+duration(Math.max(0,len)/1000));
         }catch(IllegalStateException ignored){}
     }
-    void audioChanged(){home.invalidate();if("music".equals(current))music();}
+    void audioChanged(){home.invalidate();island.update();if("music".equals(current))music();}
     void toggleAudio(){
         if(mp==null){play(track);return;}if(!prepared)return;
-        if(mp.isPlaying())mp.pause();else mp.start();audioChanged();
+        if(mp.isPlaying())mp.pause();else {if(media.playing)media.command("play");mp.start();}audioChanged();
     }
     void audioError(MediaPlayer m){
         if(m!=mp)return;mp=null;prepared=false;m.release();notice("再生できません。別の曲を選んでください");audioChanged();
@@ -924,7 +872,7 @@ public class MainActivity extends Activity {
             m.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
             m.setOnErrorListener((player,what,extra)->{audioError(player);return true;});
             m.setOnCompletionListener(player->{if(mp==player&&resumed)play((track+1)%tracks.size());});
-            m.setOnPreparedListener(player->{if(player!=mp)return;prepared=true;volume();if(resumed)player.start();audioChanged();});
+            m.setOnPreparedListener(player->{if(player!=mp)return;prepared=true;volume();if(resumed){if(media.playing)media.command("play");player.start();}audioChanged();});
             if(n<SONGS.length)try(AssetFileDescriptor f=getAssets().openFd(SONGS[n].toLowerCase(Locale.ROOT)+".mp3")){m.setDataSource(f.getFileDescriptor(),f.getStartOffset(),f.getLength());}
             else m.setDataSource(this,tracks.get(n));
             m.prepareAsync();home.invalidate();

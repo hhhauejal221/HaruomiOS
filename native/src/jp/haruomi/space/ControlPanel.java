@@ -22,7 +22,7 @@ final class ControlPanel extends FrameLayout {
     private final LinearLayout card;
     private final int white=0xfffafafa,grey=0xff343437,red=0xffff4137;
     private SeekBar level;
-    private ImageButton play;
+    private ImageButton play,previous,next;
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     static int icon(Context c,String key){
         return c.getResources().getIdentifier("cc_"+key,"drawable",c.getPackageName());
@@ -85,9 +85,9 @@ final class ControlPanel extends FrameLayout {
             key(row,"controls","端末の設定",grey,()->go(Settings.ACTION_SETTINGS));
         }
         row=line(62);
-        key(row,"prev","前の曲",grey,()->media("prev",KeyEvent.KEYCODE_MEDIA_PREVIOUS));
+        previous=key(row,"prev","前の曲",grey,()->media("prev",KeyEvent.KEYCODE_MEDIA_PREVIOUS));
         play=key(row,home==null?"toggle":"play","再生／一時停止",red,()->media("play",KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
-        key(row,"next","次の曲",grey,()->media("next",KeyEvent.KEYCODE_MEDIA_NEXT));
+        next=key(row,"next","次の曲",grey,()->media("next",KeyEvent.KEYCODE_MEDIA_NEXT));
         if(host instanceof Activity)key(row,"plus","クイック設定に追加",grey,()->{close.run();ControlTile.offer((Activity)host);});
         else key(row,"home","ホームへ",grey,()->{
             try{host.startActivity(new Intent(host,MainActivity.class).setAction(ExternalBar.HOME)
@@ -156,10 +156,15 @@ final class ControlPanel extends FrameLayout {
     };
     @Override protected void onAttachedToWindow(){super.onAttachedToWindow();post(update);}
     @Override protected void onDetachedFromWindow(){removeCallbacks(update);super.onDetachedFromWindow();}
+    private void transportState(ImageButton button,String action){
+        boolean enabled=!home.remoteMusic()||home.media.can(action);
+        button.setEnabled(enabled);button.setAlpha(enabled?1f:.32f);
+    }
     private void sync(){
         if(level!=null&&!level.isPressed())level.setProgress(audio.getStreamVolume(AudioManager.STREAM_MUSIC));
         if(home!=null){
-            boolean active=home.playing();
+            transportState(previous,"prev");transportState(play,"play");transportState(next,"next");
+            boolean active=home.musicPlaying();
             if(!Boolean.valueOf(active).equals(play.getTag())){
                 play.setTag(active);play.setImageResource(icon(host,active?"pause":"play"));
                 play.setContentDescription(active?"一時停止":"再生");

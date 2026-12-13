@@ -1,6 +1,9 @@
 package jp.haruomi.space;
 
 import android.app.*;
+import android.media.MediaMetadata;
+import android.media.session.*;
+import static android.media.session.PlaybackState.*;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
@@ -14,9 +17,10 @@ import java.util.function.BooleanSupplier;
 /** Runs in a separate SDK instrumentation APK, never packaged with the launcher. */
 public final class HomeCheck extends Instrumentation {
     MainActivity a;
-    private boolean screenshots,overlayOnly,featuresOnly,positionOnly,keyboardOnly;
+    private boolean settingsOnly,screenshots,overlayOnly,featuresOnly,positionOnly,keyboardOnly;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        settingsOnly=b!=null&&"true".equals(b.getString("settings"));
         screenshots=b!=null&&Boolean.parseBoolean(b.getString("screenshots"));
         overlayOnly=b!=null&&"true".equals(b.getString("overlay"));
         keyboardOnly=b!=null&&"true".equals(b.getString("keyboard"));
@@ -289,7 +293,7 @@ public final class HomeCheck extends Instrumentation {
             if(findButton(a.page,"2   世界時計")==null)throw new AssertionError("Widget order");
             findButton(a.page,"キャンセル").performClick();
         });
-        until(()->"face".equals(a.current)&&oldStyle==a.opt("faceStyle",0)&&oldOrder.equals(a.get("clockWidgets","")),
+        until(()->a.settingsPanel!=null&&a.settingsPanel.selected()==SettingsIndex.Section.LOCK&&oldStyle==a.opt("faceStyle",0)&&oldOrder.equals(a.get("clockWidgets","")),
             "Cancel preserves saved clock and widgets");
         runOnMainSync(a::showHome);
         until(()->a.home.isShown()&&a.home.readyForInput(),"Back to home for notifications");
@@ -302,12 +306,96 @@ public final class HomeCheck extends Instrumentation {
         runOnMainSync(a::onBackPressed);
         until(()->a.home.isShown()&&a.current.isEmpty(),"Leave notifications");
     }
+    private boolean addClear(){
+        android.graphics.RectF pill=new android.graphics.RectF(a.island.getLeft(),a.island.getTop(),a.island.getRight(),a.island.getBottom());
+        for(Object hit:(java.util.List<?>)field(HomeView.class,a.home,"hits")){
+            if(!"add".equals(field(hit.getClass(),hit,"id")))continue;
+            android.graphics.RectF area=new android.graphics.RectF((android.graphics.RectF)field(hit.getClass(),hit,"box"));
+            area.offset(a.home.getLeft(),a.home.getTop());return !android.graphics.RectF.intersects(area,pill);
+        }
+        return false;
+    }
+    private void checkSettings() throws Exception {
+        final Throwable[] error={null};
+        runOnMainSync(()->{
+            try{a.open("settings");}catch(Throwable t){error[0]=t;}
+        });
+        if(error[0]!=null)throw new AssertionError("Opening settings",error[0]);
+        until(()->a.settingsPanel!=null&&a.settingsPanel.getWidth()>0&&findButton(a.page,"下のバーの位置")!=null,"Settings shortcuts");
+        shot(a,"Settings054");
+        runOnMainSync(()->a.settingsPanel.search.setText("文字入力"));
+        until(()->findButton(a.page,SettingsIndex.Item.KEYBOARD.title)!=null,"Search alias for keyboard");
+        runOnMainSync(()->findButton(a.page,SettingsIndex.Item.KEYBOARD.title).performClick());
+        until(()->a.settingsPanel.selected()==SettingsIndex.Section.BAR&&a.settingsPanel.search.length()==0,"Search selects bar settings");
+        runOnMainSync(()->{a.onBackPressed();a.settingsPanel.search.setText("applemusic");});
+        until(()->findButton(a.page,SettingsIndex.Item.MEDIA.title)!=null,"Search for Apple Music");
+        runOnMainSync(()->findButton(a.page,SettingsIndex.Item.MEDIA.title).performClick());
+        until(()->a.settingsPanel.selected()==SettingsIndex.Section.ALERTS&&findButton(a.page,"Island を試す")!=null,"Music permission entry");
+        shot(a,"Alerts054");
+        for(SettingsIndex.Section section:SettingsIndex.Section.values()){
+            runOnMainSync(()->a.settingsPanel.show(section));
+            until(()->a.settingsPanel.selected()==section&&a.body.getChildCount()>0,"Rendered settings "+section);
+        }
+        runOnMainSync(()->{a.showHome();a.timerLeft=240;a.timerEnd=SystemClock.elapsedRealtime()+240000;a.island.update();});
+        until(()->a.island.isShown()&&a.island.getWidth()>0&&addClear(),"Timer and home do not overlap");
+        runOnMainSync(()->a.island.getChildAt(0).performClick());
+        until(()->findButton(a.island,"折りたたむ").isShown(),"Timer expands");
+        runOnMainSync(()->{a.onBackPressed();a.timerEnd=0;a.timerLeft=300;a.island.update();});
+        until(()->!a.island.isShown()&&a.home.getTop()==a.root.getPaddingTop(),"Inactive island releases space");
+        if(MusicSessions.rank(STATE_PAUSED)>=MusicSessions.rank(STATE_PLAYING)||MusicSessions.rank(STATE_STOPPED)!=0||
+            MusicSessions.supports("next",true,ACTION_PLAY_PAUSE)||!MusicSessions.supports("play",false,ACTION_PLAY)||
+            MusicSessions.supports("play",true,ACTION_PLAY))throw new AssertionError("Transport capabilities");
+        progress("Media state and capability checks");
+        if(LockNotifications.allowed(a))checkSession();else progress("No listener permission, skipping live session");
+    }
+    private PlaybackState state(int value){
+        return new PlaybackState.Builder().setActions(ACTION_PLAY|ACTION_PAUSE|ACTION_SKIP_TO_NEXT)
+            .setState(value,0,value==STATE_PLAYING?1f:0f).build();
+    }
+    private void checkSession() throws Exception {
+        boolean prior=a.flag("mediaSessions",false);
+        MediaSession session=new MediaSession(a,"HaruomiOS integration test");
+        try{
+            runOnMainSync(()->{
+                session.setCallback(new MediaSession.Callback(){
+                    @Override public void onPause(){session.setPlaybackState(state(STATE_PAUSED));}
+                    @Override public void onPlay(){session.setPlaybackState(state(STATE_PLAYING));}
+                    @Override public void onSkipToNext(){
+                        session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE,"Track 2").build());
+                    }
+                });
+                session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,"Orbit")
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST,"Haruomi").build());
+                session.setPlaybackState(state(STATE_PLAYING));session.setActive(true);
+                a.sp.edit().putBoolean("mediaSessions",true).apply();a.refreshIsland();
+            });
+            until(()->a.remoteMusic()&&a.musicPlaying()&&"Orbit".equals(a.media.title)&&"Haruomi".equals(a.media.artist)&&a.island.isShown(),
+                "Session title, artist and playing state");
+            shot(a,"Compact054");
+            runOnMainSync(()->a.island.getChildAt(0).performClick());
+            until(()->findButton(a.island,"一時停止")!=null&&findButton(a.island,"一時停止").isShown()
+                &&!findButton(a.island,"前の曲").isEnabled(),"Expanded player and disabled previous");
+            shot(a,"Player054");
+            runOnMainSync(()->findButton(a.island,"一時停止").performClick());
+            until(()->a.remoteMusic()&&!a.musicPlaying(),"Pause from island");
+            runOnMainSync(()->a.open("play"));
+            until(a::musicPlaying,"Resume from home");
+            runOnMainSync(()->a.open("next"));
+            until(()->"Track 2".equals(a.media.title),"Next track and metadata fallback");
+            runOnMainSync(()->{a.sp.edit().putBoolean("mediaSessions",false).apply();a.refreshIsland();});
+            until(()->!a.remoteMusic()&&a.media.title.isEmpty()&&!a.island.isShown(),"Disconnect clears metadata");
+        }finally{
+            session.release();
+            runOnMainSync(()->{a.sp.edit().putBoolean("mediaSessions",prior).apply();a.refreshIsland();});
+        }
+    }
     @Override public void onStart(){
         Bundle report=new Bundle();
         try{
             Intent i=Intent.makeMainActivity(new ComponentName(getTargetContext(),MainActivity.class));
             a=(MainActivity)startActivitySync(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             until(()->a.resumed&&a.loaded&&a.home.readyForInput(),"Home and Android apps loaded");
+            if(settingsOnly){checkSettings();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(keyboardOnly){checkKeyboard();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(featuresOnly){checkFeatures();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(overlayOnly){checkOverlay();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
