@@ -35,7 +35,8 @@ public class MainActivity extends Activity {
     DevicePhotos devicePhotos;
     CloudPhotos cloudPhotos;
     HaruBrowser browser;
-    void leaveList(){if("web".equals(current))browser.hide();devicePhotos.detach();listing++;results=null;filter=null;}
+    NotificationCenter notifications;
+    void leaveList(){notifications.leave();if("web".equals(current))browser.hide();devicePhotos.detach();listing++;results=null;filter=null;}
     final class AppImage extends ImageView {
         final ComponentName target;
         final int version;
@@ -122,6 +123,7 @@ public class MainActivity extends Activity {
         devicePhotos=new DevicePhotos(this);
         cloudPhotos=new CloudPhotos(this);
         browser=new HaruBrowser(this);
+        notifications=new NotificationCenter(this);
         controller=new LauncherController(this);
         wakeClock=new WakeClock(this);
         waitingOverlay=s!=null&&s.getBoolean("waitingOverlay");
@@ -136,21 +138,26 @@ public class MainActivity extends Activity {
         if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
         root.setOnApplyWindowInsetsListener((v,i)->{
             systemEdge=GestureBar.systemEdge(i);
+            keyboardUp=BarKeyboard.visible(v,i,false);
             if(Build.VERSION.SDK_INT>=30){
                 int flags=WindowInsets.Type.displayCutout()|WindowInsets.Type.ime();
-                keyboardUp=i.isVisible(WindowInsets.Type.ime());
                 if(!flag("full",true))flags|=WindowInsets.Type.navigationBars();
                 Insets in=i.getInsets(flags);v.setPadding(in.left,in.top,in.right,in.bottom);
             }
             syncBar();
             return i;
         });
+        BarKeyboard.watchLegacy(root,false,visible->{
+            if(keyboardUp!=visible){keyboardUp=visible;syncBar();}
+        });
         for(String id:get("recent","").split(","))if(!id.isEmpty()&&!isHidden(id))recent.add(id);
         track=opt("track",0);if(track<0||track>=SONGS.length)track=0;bars();getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         home.postDelayed(this::scanApps,1000);
         handleReturn(getIntent());
     }
-    boolean handleEnabled(){return flag("full",true)&&flag("handle",true);}
+    boolean handleEnabled(){
+        return flag("full",true)&&flag("handle",true)&&!(keyboardUp&&BarKeyboard.enabled(sp));
+    }
     int handleSpace(){
         if(!handleEnabled())return 0;
         FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)handle.getLayoutParams();
@@ -174,7 +181,10 @@ public class MainActivity extends Activity {
             home.invalidate();
         }
         int wanted=handleEnabled()?View.VISIBLE:View.GONE;
-        if(handle.getVisibility()!=wanted)handle.setVisibility(wanted);
+        if(handle.getVisibility()!=wanted){
+            handle.setVisibility(wanted);
+            home.invalidate();
+        }
         if(page!=null){
             int bottom=handleSpace();
             if(page.getPaddingBottom()!=bottom)page.setPadding(0,0,0,bottom);
@@ -205,7 +215,11 @@ public class MainActivity extends Activity {
             root.requestApplyInsets();
         }else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|(full?View.SYSTEM_UI_FLAG_HIDE_NAVIGATION:0));
     }
-    @Override public void onWindowFocusChanged(boolean yes){super.onWindowFocusChanged(yes);if(yes)bars();}
+    @Override public void onWindowFocusChanged(boolean yes){
+        super.onWindowFocusChanged(yes);
+        if(yes)bars();
+        if(notifications!=null){if(yes)notifications.resume();else notifications.pause();}
+    }
     private void handleReturn(Intent i){
         if(i==null)return;
         String action=i.getAction();
@@ -229,6 +243,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume(){
         super.onResume();resumed=true;quietHandoff=false;controller.resume();
         if("face".equals(current))faceSettings();
+        notifications.resume();
         if(waitingOverlay){
             waitingOverlay=false;
             boolean granted=BarService.allowed(this);
@@ -251,6 +266,7 @@ public class MainActivity extends Activity {
         catch(RuntimeException failed){quietHandoff=false;throw failed;}
     }
     @Override protected void onPause(){
+        notifications.pause();home.stopPaging();
         BarService.leave(quietHandoff||waitingOverlay||isChangingConfigurations());
         browser.pause();Weather.stop(home);devicePhotos.detach();wakeClock.pause();resumed=false;handler.removeCallbacks(ticker);if(playing())mp.pause();super.onPause();
     }
@@ -449,6 +465,8 @@ public class MainActivity extends Activity {
             case "history":history();return;
             case "quick":quick();return;
             case "weather":weatherSettings();return;
+            case "notices":notifications.open();return;
+            case "face":faceSettings();return;
             case "about":about();return;
         }
         if("drawer".equals(current)||"history".equals(current))parentPage=current;
@@ -505,7 +523,7 @@ public class MainActivity extends Activity {
     void beginPage(String id){
         closeBarEditor();
         boolean entering=!id.equals(current);
-        motion.cancel();leaveList();hideKeys();current=id;home.setVisibility(View.INVISIBLE);
+        motion.cancel();leaveList();hideKeys();current=id;home.stopPaging();home.setVisibility(View.INVISIBLE);
         if(page!=null){page.animate().cancel();root.removeView(page);}body=null;scroll=null;
         page=box(false);page.setGravity(Gravity.TOP);page.setBackgroundColor(BG);
         root.addView(page,new FrameLayout.LayoutParams(MATCH,MATCH));handle.bringToFront();syncBar();
@@ -654,7 +672,10 @@ public class MainActivity extends Activity {
     void brightness(float n){WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=n;getWindow().setAttributes(p);}
     TextView pref(String id,String name,boolean def){
         boolean yes=flag(id,def);return action(name+(yes?"　ON":"　OFF"),yes?WHITE:CARD,()->{
-            sp.edit().putBoolean(id,!yes).apply();if(id.equals("full")||id.equals("handle")){bars();home.invalidate();}int y=scroll.getScrollY();settings();ScrollView updated=scroll;updated.post(()->updated.scrollTo(0,y));
+            sp.edit().putBoolean(id,!yes).apply();
+            if(id.equals(BarKeyboard.PREF))BarService.stopPreview();
+            if(id.equals("full")||id.equals("handle")||id.equals(BarKeyboard.PREF)){bars();home.invalidate();}
+            int y=scroll.getScrollY();settings();ScrollView updated=scroll;updated.post(()->updated.scrollTo(0,y));
         });
     }
     void wallpaper(int n){num("wall",n);home.clearBackground();showHome();}
@@ -719,6 +740,7 @@ public class MainActivity extends Activity {
     }
     private void barOptions(){
         add(button("下のバーの位置",this::editBar));
+        add(pref(BarKeyboard.PREF,"キーボード表示中はバーを隠す",true));
         boolean show=BarService.enabled(this);
         add(action("他のアプリでもバーを表示"+(show?"　ON":"　OFF"),show?WHITE:CARD,this::toggleExternalBar));
         barStatus=txt("",14,MID);add(barStatus);refreshBarStatus();barStatus.postDelayed(this::refreshBarStatus,900);
@@ -763,6 +785,7 @@ public class MainActivity extends Activity {
             :"Android の確認画面で HaruomiOS を選ぶと、ホームボタンでここに戻れます。",14,MID));
         add(button("非表示のアプリ    "+hidden.size(),this::hiddenApps));
         add(button("ロック画面の設定",this::faceSettings));
+        add(button("通知センター",()->{parentPage="settings";notifications.open();}));
         add(button("Google フォト連携",cloudPhotos::settings));
         add(button("天気   /   "+(Weather.enabled(sp)?Forecast.CITIES[Weather.city(sp)]:"OFF"),()->{
             parentPage="settings";weatherSettings();
@@ -770,7 +793,7 @@ public class MainActivity extends Activity {
         heading("CONTROL CENTER");barOptions();
         add(button("コントロールセンター",this::quick));
         add(button("クイック設定に追加",()->ControlTile.offer(this)));
-        add(txt("ホームか白いバーを下にスワイプすると開きます。アイコンを長押しすると機能名が出ます。他のアプリからは端末のクイック設定に追加した HaruomiOS からも開けます。",14,MID));
+        add(txt("ホーム右上か白いバーを下にスワイプすると開きます。アイコンを長押しすると機能名が出ます。他のアプリからは端末のクイック設定に追加した HaruomiOS からも開けます。",14,MID));
         add(pref("full","全画面表示",true));
         if(flag("full",true))add(pref("handle","下のジェスチャーバー",true));
         add(txt(!flag("full",true)?"端末のナビゲーションバーを使用します。":flag("handle",true)?"白いバーをタップするか、バーに指を置いて上にスワイプします。ホームではアプリ一覧が開き、内蔵アプリからはホームに戻ります。画面の端から払うと端末のボタンが一時的に出ることがあります。":"内蔵アプリの右上にある家のボタンでホームに戻れます。",14,MID));
@@ -788,7 +811,7 @@ public class MainActivity extends Activity {
         add(button("アプリの配置を戻す",()->confirm("ホームのアイコン配置を元に戻しますか？",()->{slots=new HomeSlots(Collections.emptyList());for(int i=0;i<slots.size();i++)if(isHidden(slot(i)))slots.remove(i);saveSlots();home.focusSlot(0);showHome();})));
         add(button("HaruomiOS について",this::about));add(button("Android の設定",()->launch(new Intent(Settings.ACTION_SETTINGS))));
     }
-    private void notificationAccess(){
+    void notificationAccess(){
         if(Build.VERSION.SDK_INT>=30)try{
             startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
@@ -800,7 +823,8 @@ public class MainActivity extends Activity {
     void faceSettings(){
         parentPage="settings";
         screen("face","ロック画面");
-        add(action("ロック画面を開く",WHITE,controller::showLock));
+        add(action("時計とウィジェットを編集",WHITE,()->LockEditor.open(this)));
+        add(button("ロック画面を開く",controller::showLock));
         boolean wake=flag("wakeClock",true);
         add(action("消灯時に時計を準備する"+(wake?"　ON":"　OFF"),wake?WHITE:CARD,()->{
             sp.edit().putBoolean("wakeClock",!wake).apply();faceSettings();
@@ -809,7 +833,7 @@ public class MainActivity extends Activity {
         String mode=!requested?"OFF":access?"ON":"許可待ち";
         add(action("ロック画面に通知　"+mode,requested&&access?WHITE:CARD,()->{
             if(requested){sp.edit().putBoolean("lockAlerts",false).apply();faceSettings();return;}
-            confirm("Android の通知へのアクセスを許可すると通知の内容を読める権限が付与されます。HaruomiOS は時計の下にアプリ名と件数だけを表示し、本文の表示・保存・送信はしません。",()->{
+            confirm("Android の通知へのアクセスを許可すると通知の内容を読める権限が付与されます。ロック画面にはアプリ名と件数だけを表示します。ホームの本文表示は別の設定です。通知履歴の保存や送信はしません。",()->{
                 sp.edit().putBoolean("lockAlerts",true).apply();
                 faceSettings();
                 if(!LockNotifications.allowed(this))notificationAccess();
@@ -824,21 +848,10 @@ public class MainActivity extends Activity {
         }
         if(access||requested)add(button(access?"通知へのアクセスを管理":"通知へのアクセスを許可する",this::notificationAccess));
         add(txt("メッセージの本文と非表示アプリの通知は表示しません。通知へのアクセスの取り消しは端末の設定で行えます。",14,MID));
-        heading("STYLE");
-        LinearLayout choices=box(true);
-        String[] names={"Eclipse","Silver","Black"};
-        for(int i=0;i<3;i++){
-            int next=i;TextView choice=action(names[i],opt("faceStyle",0)==i?WHITE:CARD,()->{
-                num("faceStyle",next);faceSettings();
-            });
-            choice.setPadding(0,0,0,0);slotView(choices,choice,dp(54));
-        }
-        add(choices);
-        add(txt("Eclipse と Silver は球体の秒針付き時計です。壁紙を変えても時計は残ります。",14,MID));
         heading("WALLPAPER");wallpaperChoices(true);
         add(button("背景を黒に戻す",()->{num("clockWall",-1);faceSettings();}));
-        for(String key:new String[]{"dots","doubleLock","shortcuts"}){
-            String title=key.equals("dots")?"ドット時計":key.equals("doubleLock")?"ホームの余白をダブルタップ":"時計とカメラのショートカット";
+        for(String key:new String[]{"doubleLock","shortcuts"}){
+            String title=key.equals("doubleLock")?"ホームの余白をダブルタップ":"時計とカメラのショートカット";
             boolean on=flag(key,true);
             add(action(title+(on?"　ON":"　OFF"),on?WHITE:CARD,()->{sp.edit().putBoolean(key,!on).apply();faceSettings();}));
         }
@@ -846,8 +859,8 @@ public class MainActivity extends Activity {
         add(txt("端末のロックと本人確認は Android が管理します。端末の制限により標準ロック画面が出る場合があります。",15,MID));
     }
     void about(){
-        screen("about");heading("HARUOMI OS    /    0.5.2");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
-        add(txt("ホームを上にスワイプするとアプリ一覧、下にスワイプするとコントロールセンターを開きます。",17,WHITE));
+        screen("about");heading("HARUOMI OS    /    0.5.3");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        add(txt("ホームを上にスワイプするとアプリ一覧。左上から下にスワイプすると通知、右上からはコントロールセンターを開きます。",17,WHITE));
         add(txt("ホームの＋でアプリを追加します。1ページに8個まで置けて、ドックの4個は別枠です。左右にスワイプしてページを切り替え、アイコンを長押しして入れ替えや取り外しができます。",16,WHITE));
         add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));
         add(txt("ホームの余白を長押しすると設定、ダブルタップするとロック画面を開きます。「下のバーの位置」で白いバーをドラッグして保存できます。",16,WHITE));

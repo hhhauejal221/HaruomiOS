@@ -14,11 +14,12 @@ import java.util.function.BooleanSupplier;
 /** Runs in a separate SDK instrumentation APK, never packaged with the launcher. */
 public final class HomeCheck extends Instrumentation {
     MainActivity a;
-    private boolean screenshots,overlayOnly,featuresOnly,positionOnly;
+    private boolean screenshots,overlayOnly,featuresOnly,positionOnly,keyboardOnly;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         screenshots=b!=null&&Boolean.parseBoolean(b.getString("screenshots"));
         overlayOnly=b!=null&&"true".equals(b.getString("overlay"));
+        keyboardOnly=b!=null&&"true".equals(b.getString("keyboard"));
         positionOnly=b!=null&&"true".equals(b.getString("position"));
         featuresOnly=b!=null&&"true".equals(b.getString("features"));
         start();
@@ -217,16 +218,102 @@ public final class HomeCheck extends Instrumentation {
         }
         until(()->barReady()&&a.handle.getTop()==baseTop&&a.handle.getLeft()==baseLeft,"Bar restored");
     }
+    private void checkKeyboard(){
+        until(this::barReady,"Bottom bar visible");
+        int top=a.handle.getTop(),left=a.handle.getLeft();
+        boolean saved=a.sp.contains(BarKeyboard.PREF),auto=BarKeyboard.enabled(a.sp);
+        try{
+            runOnMainSync(()->{
+                a.sp.edit().putBoolean(BarKeyboard.PREF,true).apply();
+                a.open("drawer");
+            });
+            until(()->a.filter!=null&&a.filter.isShown()&&a.filter.hasWindowFocus(),"App search ready");
+            runOnMainSync(()->{
+                a.filter.requestFocus();
+                a.getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(a.filter,0);
+            });
+            until(()->a.keyboardUp&&a.handle.getVisibility()==View.GONE&&a.handleSpace()==0
+                &&a.page.getPaddingBottom()==0,"Keyboard removes bar and reserved space");
+            runOnMainSync(()->{a.sp.edit().putBoolean(BarKeyboard.PREF,false).apply();a.syncBar();});
+            until(()->a.keyboardUp&&a.handle.isShown()&&a.handleSpace()==a.dp(48),"Auto-hide opt-out");
+            runOnMainSync(()->{a.sp.edit().putBoolean(BarKeyboard.PREF,true).apply();a.syncBar();a.hideKeys();});
+            until(()->!a.keyboardUp&&barReady()&&a.handle.getTop()==top&&a.handle.getLeft()==left
+                &&a.page.getPaddingBottom()==a.handleSpace(),"Keyboard dismiss restores saved position");
+        }finally{
+            runOnMainSync(()->{
+                SharedPreferences.Editor write=a.sp.edit();
+                if(saved)write.putBoolean(BarKeyboard.PREF,auto);else write.remove(BarKeyboard.PREF);
+                write.apply();a.showHome();
+            });
+        }
+    }
+    private void checkPaging(){
+        HomeSlots original=a.slots;
+        int page=a.home.page();
+        HomeSwipe swipe=(HomeSwipe)field(HomeView.class,a.home,"swipe");
+        try{
+            runOnMainSync(()->{
+                a.slots=new HomeSlots(java.util.Arrays.asList(HomeSlots.DEFAULTS));
+                a.slots.add("about");a.home.focusSlot(0);
+                float x=a.home.getWidth()*.8f,y=a.home.getHeight()*.48f;
+                long t=SystemClock.uptimeMillis()-300;
+                emit(a.home,0,x,y,t,t);emit(a.home,2,x*.6f,y,t,t+140);
+                if(PageMotion.enabled(a)&&Math.abs(swipe.position()-.32f)>.02f)throw new AssertionError("Drag did not track finger");
+                emit(a.home,1,x*.4f,y,t,t+300);
+            });
+            until(()->a.home.page()==1&&swipe.position()==1&&a.current.isEmpty(),"Settle on second page");
+            runOnMainSync(()->{
+                float x=a.home.getWidth()*.25f,y=a.home.getHeight()*.48f;
+                long t=SystemClock.uptimeMillis()-200;
+                emit(a.home,0,x,y,t,t);emit(a.home,2,x*2,y,t,t+120);
+                emit(a.home,MotionEvent.ACTION_CANCEL,x*2,y,t,t+200);
+            });
+            until(()->a.home.page()==1&&swipe.position()==1&&a.current.isEmpty(),"Cancelled swipe snaps back");
+        }finally{
+            runOnMainSync(()->{a.slots=original;a.home.focusSlot(HomeSlots.slotForCell(page*HomeSlots.PAGE_SIZE));});
+        }
+    }
+    private void checkEditorAndBell(){
+        int oldStyle=a.opt("faceStyle",0);
+        String oldOrder=a.get("clockWidgets","");
+        runOnMainSync(()->a.open("face"));
+        until(()->findButton(a.page,"時計とウィジェットを編集")!=null,"Lock customization entry");
+        runOnMainSync(()->findButton(a.page,"時計とウィジェットを編集").performClick());
+        until(()->"lockEdit".equals(a.current)&&find(a.page,LockFace.class)!=null
+            &&find(a.page,LockFace.class).getWidth()>0,"Live lock preview");
+        runOnMainSync(()->{
+            findButton(a.page,"時計とウィジェットを初期設定に戻す").performClick();
+            findButton(a.page,"アナログ").performClick();
+            findButton(a.page,"＋  電池残量").performClick();
+            findButton(a.page,"＋  世界時計").performClick();
+            if(findButton(a.page,"2   世界時計")==null)throw new AssertionError("Widget order");
+            findButton(a.page,"キャンセル").performClick();
+        });
+        until(()->"face".equals(a.current)&&oldStyle==a.opt("faceStyle",0)&&oldOrder.equals(a.get("clockWidgets","")),
+            "Cancel preserves saved clock and widgets");
+        runOnMainSync(a::showHome);
+        until(()->a.home.isShown()&&a.home.readyForInput(),"Back to home for notifications");
+        runOnMainSync(()->{
+            long t=SystemClock.uptimeMillis()-260;
+            float x=a.home.getWidth()*.20f,y=a.home.getHeight()*.12f;
+            emit(a.home,0,x,y,t,t);emit(a.home,2,x,y+a.dp(40),t,t+120);emit(a.home,1,x,y+a.dp(100),t,t+260);
+        });
+        until(()->"notices".equals(a.current)&&a.body.getChildCount()>0,"Open notifications from upper left");
+        runOnMainSync(a::onBackPressed);
+        until(()->a.home.isShown()&&a.current.isEmpty(),"Leave notifications");
+    }
     @Override public void onStart(){
         Bundle report=new Bundle();
         try{
             Intent i=Intent.makeMainActivity(new ComponentName(getTargetContext(),MainActivity.class));
             a=(MainActivity)startActivitySync(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             until(()->a.resumed&&a.loaded&&a.home.readyForInput(),"Home and Android apps loaded");
+            if(keyboardOnly){checkKeyboard();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(featuresOnly){checkFeatures();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(overlayOnly){checkOverlay();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             checkPosition();
             if(positionOnly){report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
+            checkPaging();checkEditorAndBell();
             shot(a,"Home");
             runOnMainSync(this::controlsFromBar);
             until(()->a.panel!=null&&a.panel.isShowing()&&find(a.panel.getWindow().getDecorView(),ControlPanel.class)!=null,"Bar opens controls");

@@ -31,19 +31,15 @@ final class HomeView extends View {
 
     private float w,h,u;
     private int pressed=-1;
-    private int anchor;
-    int page(){return Math.min(anchor/HomeSlots.PAGE_SIZE,a.slots.pages()-1);}
-    void focusSlot(int slot){
-        if(!HomeSlots.dock(slot))anchor=Math.max(0,HomeSlots.cellForSlot(slot));
-        invalidate();
+    private final HomeSwipe swipe;
+    int page(){return swipe.page();}
+    void focusSlot(int slot){swipe.focus(slot);}
+    void stopPaging(){pressed=-1;swipe.reset();}
+    @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){
+        super.onSizeChanged(w,h,oldW,oldH);
+        if(oldW!=0&&oldW!=w)stopPaging();
     }
-    private void turn(int step){
-        int next=page()+step;
-        if(next<0||next>=a.slots.pages())return;
-        anchor=next*HomeSlots.PAGE_SIZE;
-        a.tap();invalidate();
-        announceForAccessibility((next+1)+" ページ目");
-    }
+    @Override protected void onDetachedFromWindow(){stopPaging();super.onDetachedFromWindow();}
 
     private static class Hit {
         RectF box;String id;int slot;
@@ -51,8 +47,9 @@ final class HomeView extends View {
     }
     HomeView(MainActivity host){
         super(host);a=host;u=getResources().getDisplayMetrics().density;
+        swipe=new HomeSwipe(a,this);
         setBackgroundColor(BG);setClickable(true);setFocusable(true);
-        setContentDescription("HaruomiOS ホーム。＋でアプリ追加、左右にスワイプでページ移動、上にスワイプでアプリ一覧");
+        setContentDescription("HaruomiOS ホーム。＋でアプリ追加、ベルで通知、左右にスワイプでページ移動、上にスワイプでアプリ一覧");
         try(BufferedReader in=new BufferedReader(new InputStreamReader(a.getAssets().open("glyphs.json")))){
             JSONObject o=new JSONObject(in.readLine());
             Iterator<String> keys=o.keys();
@@ -87,19 +84,22 @@ final class HomeView extends View {
     }
     private int find(MotionEvent e){for(int i=hits.size()-1;i>=0;i--)if(hits.get(i).box.contains(e.getX(),e.getY()))return i;return -1;}
 
-    float startX,startY;
+    void cancelGesture(MotionEvent event){
+        pressed=-1;invalidate();
+        MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);
+        gestures.onTouchEvent(cancel);cancel.recycle();
+    }
+    private float startX,startY;
     @Override public boolean onTouchEvent(MotionEvent e){
         int kind=e.getActionMasked();
         if(kind==MotionEvent.ACTION_DOWN){startX=e.getX();startY=e.getY();}
+        if(swipe.touch(e))return true;
         float x=e.getX()-startX,y=e.getY()-startY;
-        if(kind==MotionEvent.ACTION_CANCEL||kind==MotionEvent.ACTION_UP||Math.max(Math.abs(x),Math.abs(y))>10*u){pressed=-1;invalidate();}
-        if(kind==MotionEvent.ACTION_UP&&Math.abs(x)>Math.min(50*u,w*.15f)&&Math.abs(x)>Math.abs(y)){
-            MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
-            gestures.onTouchEvent(cancel);cancel.recycle();turn(x<0?1:-1);return true;
-        }
+        if(kind==MotionEvent.ACTION_UP||Math.max(Math.abs(x),Math.abs(y))>10*u){pressed=-1;invalidate();}
         if(kind==MotionEvent.ACTION_UP&&Math.abs(y)>50*u&&Math.abs(y)>Math.abs(x)){
-            MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
-            gestures.onTouchEvent(cancel);cancel.recycle();a.open(y>0?"quick":"drawer");return true;
+            cancelGesture(e);
+            boolean notices=startX<w*.46f&&startY<getHeight()*.20f;
+            a.open(y>0?(notices?"notices":"quick"):"drawer");return true;
         }
         gestures.onTouchEvent(e);return true;
     }
@@ -227,9 +227,9 @@ final class HomeView extends View {
             s.setFloatUniform("halfSize",b.width()/2,b.height()/2);s.setFloatUniform("rad",r);s.setFloatUniform("amount",f*1.34f);return s;
         }
     }
-    private void item(Canvas c,String id,int slot,float x,float y,float d,boolean text,float cell){
+    private void item(Canvas c,String id,int slot,float x,float y,float d,boolean text,float cell,float offset){
         int index=hits.size();float r=d*.5f;
-        hits.add(new Hit(new RectF(x-cell*.49f,y-r-4*u,x+cell*.49f,y+r+(text?26*u:5*u)),id,slot));
+        hits.add(new Hit(new RectF(x+offset-cell*.49f,y-r-4*u,x+offset+cell*.49f,y+r+(text?26*u:5*u)),id,slot));
         if(pressed==index)r*=.91f;
         if(id.isEmpty()){
             rectPaint(0x50000000);c.drawCircle(x,y,r*.78f,p);
@@ -325,8 +325,11 @@ final class HomeView extends View {
         String status=a.percent();
         label(c,status,w-side-49*u,bar+4.5f*u,13*u,WHITE,true,true);
         pic(c,"down",w-side-9*u,bar,16*u,true);
-        if(a.wifi)pic(c,"radio",w-side-82*u,bar,17*u,true);
-        hit("quick",w-side-115*u,0,side+115*u,bar*2.2f);
+        boolean narrow=w<420*u;
+        if(!narrow&&a.wifi)pic(c,"radio",w-side-82*u,bar,17*u,true);
+        float bellX=w-side-(narrow?99:131)*u;
+        hit("quick",bellX+22*u,0,w-bellX-22*u,bar*2.2f);
+        bell(c,bellX,bar);hit("notices",bellX-22*u,0,44*u,bar+24*u);
         float addX=w/2;
         rectPaint(0x6e101014);c.drawCircle(addX,bar,14*u,p);
         rectPaint(0x88ffffff);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(u);
@@ -348,7 +351,7 @@ final class HomeView extends View {
         float bottom=h,dh=dd*1.42f,cy=bottom-dh*.5f;
         glass(c,new RectF((w-dw)/2,bottom-dh,(w+dw)/2,bottom),dh/2);
         float pitch=(dw-1.59f*dd)/4;
-        for(int i=0;i<5;i++)item(c,dock[i]<0?"drawer":a.slot(dock[i]),dock[i],w/2+(i-2)*pitch,cy,dd,false,pitch);
+        for(int i=0;i<5;i++)item(c,dock[i]<0?"drawer":a.slot(dock[i]),dock[i],w/2+(i-2)*pitch,cy,dd,false,pitch,0);
         float widgetEnd=y0+Math.max(ts*.319f+2*fs,h*.011f+pw*.409f)+8*u;
         if(Weather.enabled(a.sp)){
             float center=portrait?left+ts*.5f:(w+ts-pw)*.5f;
@@ -362,23 +365,50 @@ final class HomeView extends View {
             if(portrait)widgetEnd=mid+font*1.85f;
         }
         HomeGrid grid=new HomeGrid(portrait,u,w,h,widgetEnd,bottom-dh);
-        int count=a.slots.pages(),page=page();
-        if(anchor>=a.slots.cells())anchor=page*HomeSlots.PAGE_SIZE;
+        int count=a.slots.pages();
+        float position=swipe.position();
         float cell=Math.min(w*(portrait?.942f:.91f),portrait?580*u:1480*u)/grid.columns;
-        int cells=Math.min(HomeSlots.PAGE_SIZE,a.slots.cells()-page*HomeSlots.PAGE_SIZE);
-        for(int i=0;i<cells&&grid.icon>0;i++){
-            int slot=HomeSlots.slotForCell(page*HomeSlots.PAGE_SIZE+i);
-            float x=w/2+(i%grid.columns-(grid.columns-1)*.5f)*cell;
-            item(c,a.slot(slot),slot,x,grid.y(i),grid.icon,true,cell);
-        }
-        if(count>1){
-            int shown=Math.min(count,9);
-            int start=Math.max(0,Math.min(count-shown,page-shown/2));
-            for(int j=0;j<shown;j++){
-                float x=w/2+(j-(shown-1)*.5f)*12*u;
-                rectPaint(j+start==page?WHITE:0x73ffffff);
-                c.drawCircle(x,grid.markerY,(j+start==page?3.2f:2.1f)*u,p);
+        // Translate the canvas, keeping each glass shader's cache key in page-local coordinates.
+        int start=Math.max(0,(int)Math.floor(position)),end=Math.min(count-1,(int)Math.ceil(position));
+        for(int page=start;page<=end;page++){
+            float offset=(page-position)*w;
+            int layer=c.save();c.translate(offset,0);
+            int cells=Math.min(HomeSlots.PAGE_SIZE,a.slots.cells()-page*HomeSlots.PAGE_SIZE);
+            for(int i=0;i<cells&&grid.icon>0;i++){
+                float x=w/2+(i%grid.columns-(grid.columns-1)*.5f)*cell;
+                if(x+offset+cell*.5f<0||x+offset-cell*.5f>w)continue;
+                int slot=HomeSlots.slotForCell(page*HomeSlots.PAGE_SIZE+i);
+                item(c,a.slot(slot),slot,x,grid.y(i),grid.icon,true,cell,offset);
             }
+            c.restoreToCount(layer);
         }
+        if(count>1)pageDots(c,grid.markerY,position,count);
+    }
+    private void bell(Canvas c,float x,float y){
+        int save=c.save();c.translate(x,y);c.scale(u,u);
+        rectPaint(0x6e101014);c.drawCircle(0,0,15,p);
+        rectPaint(0x88ffffff);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1);c.drawCircle(0,0,15,p);
+        p.setColor(WHITE);p.setStrokeWidth(1.65f);p.setStrokeJoin(Paint.Join.ROUND);p.setStrokeCap(Paint.Cap.ROUND);
+        Path b=new Path();b.moveTo(-6.7f,4);b.quadTo(-5,2,-5,-1.7f);b.cubicTo(-5,-8.6f,5,-8.6f,5,-1.7f);
+        b.quadTo(5,2,6.7f,4);b.close();c.drawPath(b,p);
+        c.drawLine(-1,6.6f,1,6.6f,p);c.drawLine(0,-7,0,-8,p);
+        c.restoreToCount(save);
+    }
+    private void pageDots(Canvas c,float y,float position,int count){
+        float current=Math.max(0,Math.min(count-1,position));
+        int shown=Math.min(count,9);
+        float middle=(shown-1)*.5f,pitch=12*u;
+        float first=Math.max(0,Math.min(count-shown,current-middle));
+        float left=w*.5f-middle*pitch;
+        for(int i=(int)first;i<=Math.min(count-1,(int)Math.ceil(first+shown-1));i++){
+            float slot=i-first;
+            float fade=Math.min(1,Math.min(slot+1,shown-slot));
+            rectPaint(Color.argb(Math.round(115*fade),255,255,255));
+            c.drawCircle(left+slot*pitch,y,2.1f*u,p);
+        }
+        float x=left+(current-first)*pitch,r=3.2f*u;
+        float spread=1.7f*u*(float)Math.sin(Math.PI*(current-Math.floor(current)));
+        rectPaint(WHITE);
+        c.drawRoundRect(x-r-spread,y-r,x+r+spread,y+r,r,r,p);
     }
 }

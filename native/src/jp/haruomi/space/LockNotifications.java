@@ -10,7 +10,7 @@ import android.service.notification.*;
 import java.lang.ref.WeakReference;
 import java.util.*;
 
-/** Read on demand while the clock is visible. Never read extras, launch actions or persist events. */
+/** One listener for two opt-in surfaces. The lock screen receives counts only. */
 public final class LockNotifications extends NotificationListenerService {
     private static WeakReference<LockNotifications> service=new WeakReference<>(null);
     private static WeakReference<LockFace> view=new WeakReference<>(null);
@@ -18,6 +18,25 @@ public final class LockNotifications extends NotificationListenerService {
     private static final Runnable update=LockNotifications::render;
     private static final int[] RETRIES={650,1800,4500};
     private static int attempts;
+    private static WeakReference<Runnable> homeListener=new WeakReference<>(null);
+    static void listen(Runnable callback){homeListener=new WeakReference<>(callback);}
+    static void unlisten(Runnable callback){if(homeListener.get()==callback)homeListener.clear();}
+    private static void homeChanged(){Runnable r=homeListener.get();if(r!=null)r.run();}
+    static boolean connected(){return service.get()!=null;}
+    static void reconnect(Context c){
+        if(allowed(c)&&!connected())try{requestRebind(new ComponentName(c,LockNotifications.class));}
+        catch(RuntimeException ignored){}
+    }
+    static List<StatusBarNotification> forHome(Context c){
+        LockNotifications s=service.get();
+        if(s==null||!allowed(c)||!c.getSharedPreferences("haruomi",MODE_PRIVATE).getBoolean("homeNotices",false))return null;
+        try{
+            KeyguardManager lock=c.getSystemService(KeyguardManager.class);
+            PowerManager power=c.getSystemService(PowerManager.class);
+            if(lock==null||lock.isDeviceLocked()||lock.isKeyguardLocked()||power==null||!power.isInteractive())return null;
+            return s.eligible();
+        }catch(RuntimeException denied){return null;}
+    }
 
     static boolean allowed(Context c){
         try{
@@ -56,20 +75,21 @@ public final class LockNotifications extends NotificationListenerService {
         face.setNotices(Collections.emptyList());
     }
     @Override public void onListenerConnected(){
-        service=new WeakReference<>(this);
+        service=new WeakReference<>(this);homeChanged();
         if(view.get()!=null){main.removeCallbacks(update);attempts=0;main.post(update);}
     }
     @Override public void onListenerDisconnected(){clear();}
     @Override public void onDestroy(){clear();super.onDestroy();}
     private void clear(){
         if(service.get()!=this)return;
-        service.clear();
+        service.clear();homeChanged();
         LockFace face=view.get();
         if(face==null)return;
         face.setNotices(Collections.emptyList());
         main.removeCallbacks(update);attempts=0;main.post(update);
     }
     private void changed(){
+        if(service.get()==this)homeChanged();
         LockFace face=view.get();
         if(service.get()!=this||face==null||!enabled(face.getContext()))return;
         // Do not leave a newly delivered notification waiting behind a reconnect timer.
@@ -108,13 +128,14 @@ public final class LockNotifications extends NotificationListenerService {
             else face.setNotices(lines);
         }catch(RuntimeException revoked){retry(face,"通知を取得できません。通知へのアクセスを確認してください");}
     }
-    private List<String> readCounts(){
+    private List<StatusBarNotification> eligible(){
         SharedPreferences prefs=getSharedPreferences("haruomi",MODE_PRIVATE);
         StatusBarNotification[] items=getActiveNotifications();
         RankingMap ranks=getCurrentRanking();
         if(items==null||ranks==null)return null;
         Arrays.sort(items,(a,b)->Long.compare(b.getPostTime(),a.getPostTime()));
-        NoticeCounts counts=new NoticeCounts(prefs.getStringSet("hidden",Collections.emptySet()));
+        Set<String> hidden=prefs.getStringSet("hidden",Collections.emptySet());
+        List<StatusBarNotification> result=new ArrayList<>();
         boolean incomplete=false;
         for(StatusBarNotification item:items){
             Notification n=item.getNotification();
@@ -126,10 +147,16 @@ public final class LockNotifications extends NotificationListenerService {
                 ||(rank.getChannel()!=null&&rank.getChannel().getLockscreenVisibility()==Notification.VISIBILITY_SECRET)
                 ||rank.getImportance()==NotificationManager.IMPORTANCE_NONE||!NoticeCounts.listAllowed(
                     rank.getSuppressedVisualEffects(),NotificationManager.Policy.SUPPRESSED_EFFECT_NOTIFICATION_LIST);
-            counts.add(item.getPackageName(),android.os.Process.myUserHandle().equals(item.getUser()),blocked,
-                (n.flags&Notification.FLAG_GROUP_SUMMARY)!=0);
+            if(NoticeCounts.include(hidden,item.getPackageName(),android.os.Process.myUserHandle().equals(item.getUser()),
+                blocked,(n.flags&Notification.FLAG_GROUP_SUMMARY)!=0))result.add(item);
         }
-        if(incomplete&&counts.entries().isEmpty())return null;
+        return incomplete&&result.isEmpty()?null:result;
+    }
+    private List<String> readCounts(){
+        List<StatusBarNotification> filtered=eligible();
+        if(filtered==null)return null;
+        NoticeCounts counts=new NoticeCounts(Collections.emptySet());
+        for(StatusBarNotification item:filtered)counts.add(item.getPackageName(),true,false,false);
         List<String> lines=new ArrayList<>();
         PackageManager pm=getPackageManager();
         for(String pkg:counts.entries()){

@@ -76,6 +76,7 @@ final class ExternalBar {
             button.setBackground(face);button.setOnClickListener(v->controls());
             android.widget.LinearLayout.LayoutParams slot=new android.widget.LinearLayout.LayoutParams(dp(44),dp(44));
             slot.leftMargin=dp(6);line.addView(button,slot);
+            if(BarKeyboard.enabled(prefs))BarKeyboard.watchOverlay(line,wm,p);
             wm.addView(line,p);view=line;
         }catch(RuntimeException denied){
             hide();notice("バーを表示できません。端末で「他のアプリの上に表示」を確認してください");

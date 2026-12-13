@@ -55,6 +55,10 @@ final class GestureBar extends View {
     private void reset(){
         tracking=false;removeCallbacks(hold);setPressed(false);invalidate();
     }
+    @Override protected void onVisibilityChanged(View changed,int visibility){
+        super.onVisibilityChanged(changed,visibility);
+        if(visibility!=VISIBLE&&hold!=null){reset();setTranslationX(0);}
+    }
     @Override protected void onDetachedFromWindow(){reset();super.onDetachedFromWindow();}
     @Override public boolean onTouchEvent(MotionEvent e){
         float dx=e.getX()-x,dy=e.getY()-y;
