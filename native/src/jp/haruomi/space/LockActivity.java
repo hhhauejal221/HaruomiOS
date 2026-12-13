@@ -12,7 +12,7 @@ import android.view.*;
 public final class LockActivity extends Activity {
     private LockFace face;
     static boolean visible;
-    private boolean full,automatic,awaiting;
+    private boolean full,automatic,awaiting,departing;
     // A system UI restart can drop the keyguard callback. Closing our artwork leaves
     // Android's lock intact. A timeout must never open a shortcut or imply success.
     private final Runnable handBack=()->{
@@ -26,7 +26,7 @@ public final class LockActivity extends Activity {
         android.content.SharedPreferences prefs=getSharedPreferences("haruomi",MODE_PRIVATE);
         full=prefs.getBoolean("full",true);
         face=new LockFace(this,prefs);
-        setContentView(face);
+        setContentView(face.surface());
         if(Build.VERSION.SDK_INT>=30){
             getWindow().setDecorFitsSystemWindows(false);
             face.setOnApplyWindowInsetsListener((v,insets)->{
@@ -50,7 +50,7 @@ public final class LockActivity extends Activity {
         }else getWindow().getDecorView().setSystemUiVisibility(
             View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|(full?View.SYSTEM_UI_FLAG_HIDE_NAVIGATION:0));
     }
-    @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);face.requestLayout();face.invalidate();bars();}
+    @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);if(!awaiting&&!departing)face.interrupt();face.requestLayout();face.invalidate();bars();}
     @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused)bars();}
     private boolean interactive(){
         PowerManager power=getSystemService(PowerManager.class);
@@ -63,6 +63,9 @@ public final class LockActivity extends Activity {
     }
     @Override protected void onPause(){
         face.stop();
+        if(!isFinishing()&&!awaiting){
+            departing=false;face.interrupt();
+        }
         if(!automatic&&!interactive()&&!isFinishing())finish();
         super.onPause();
     }
@@ -72,10 +75,17 @@ public final class LockActivity extends Activity {
     }
     @Override protected void onDestroy(){
         visible=false;BarService.changed();
-        if(face!=null)face.removeCallbacks(handBack);
+        if(face!=null){face.removeCallbacks(handBack);face.interrupt();}
         super.onDestroy();
     }
     private void done(String shortcut){
+        if(isFinishing()||isDestroyed()||departing)return;
+        KeyguardManager km=getSystemService(KeyguardManager.class);
+        if(km==null||km.isKeyguardLocked()||!interactive()){finish();return;}
+        departing=true;
+        face.depart(()->complete(shortcut));
+    }
+    private void complete(String shortcut){
         if(isFinishing()||isDestroyed())return;
         KeyguardManager km=getSystemService(KeyguardManager.class);
         if(km!=null&&!km.isKeyguardLocked()&&interactive()){
@@ -87,10 +97,24 @@ public final class LockActivity extends Activity {
                 }catch(RuntimeException ignored){}
             }
         }
+        // Android has already dismissed keyguard. This transition is only
+        // for the clock window and can be replaced by system task animations.
+        int enter=0,exit=0;
+        if(PageMotion.enabled(this)){
+            enter=getResources().getIdentifier("unlock_in","anim",getPackageName());
+            exit=getResources().getIdentifier("unlock_out","anim",getPackageName());
+        }
+        if(Build.VERSION.SDK_INT>=34)overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE,enter,exit);
         finish();
+        if(Build.VERSION.SDK_INT<34)overridePendingTransition(enter,exit);
+    }
+    @Override public void onBackPressed(){
+        if(awaiting||departing)return;
+        if(automatic)super.onBackPressed();else leave("home");
     }
     void leave(String shortcut){
-        if(isFinishing()||isDestroyed()||awaiting||!interactive())return;
+        if(isFinishing()||isDestroyed()||awaiting||departing)return;
+        if(!interactive()){face.interrupt();return;}
         KeyguardManager km=getSystemService(KeyguardManager.class);
         if(km==null){finish();return;}
         // The manually opened preview never goes over keyguard and must not wait for it.

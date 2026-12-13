@@ -47,7 +47,7 @@ final class HomeView extends View {
     @Override protected void onDetachedFromWindow(){stopPaging();super.onDetachedFromWindow();}
 
     private static class Hit {
-        RectF box;String id;int slot;
+        RectF box,icon;String id;int slot;
         Hit(RectF box,String id,int slot){this.box=box;this.id=id;this.slot=slot;}
     }
     HomeView(MainActivity host){
@@ -83,6 +83,12 @@ final class HomeView extends View {
             }
         });
     }
+    RectF pinnedBounds(String key){
+        if(key==null||!key.startsWith("@")||a.isHidden(key))return null;
+        for(Hit hit:hits)if(hit.icon!=null&&hit.slot<a.slots.size()&&key.equals(hit.id)&&key.equals(a.slot(hit.slot))
+            &&hit.icon.left>=0&&hit.icon.right<=getWidth()&&hit.icon.bottom<=getHeight())return hit.icon;
+        return null;
+    }
     PointF anchorFor(String key){
         for(Hit hit:hits)if(hit.slot>=0&&key.equals(hit.id))return new PointF(hit.box.centerX(),hit.box.centerY());
         return new PointF(getWidth()*.5f,getHeight()*.83f);
@@ -97,7 +103,7 @@ final class HomeView extends View {
     private float startX,startY;
     @Override public boolean onTouchEvent(MotionEvent e){
         int kind=e.getActionMasked();
-        if(kind==MotionEvent.ACTION_DOWN){startX=e.getX();startY=e.getY();}
+        if(kind==MotionEvent.ACTION_DOWN){a.motion.cancelReturn();startX=e.getX();startY=e.getY();}
         if(swipe.touch(e))return true;
         float x=e.getX()-startX,y=e.getY()-startY;
         if(kind==MotionEvent.ACTION_UP||Math.max(Math.abs(x),Math.abs(y))>10*u){pressed=-1;invalidate();}
@@ -235,6 +241,7 @@ final class HomeView extends View {
     private void item(Canvas c,String id,int slot,float x,float y,float d,boolean text,float cell,float offset){
         int index=hits.size();float r=d*.5f;
         hits.add(new Hit(new RectF(x+offset-cell*.49f,y-r-4*u,x+offset+cell*.49f,y+r+(text?26*u:5*u)),id,slot));
+        if(slot>=0&&id.startsWith("@"))hits.get(index).icon=new RectF(x+offset-r,y-r,x+offset+r,y+r);
         if(pressed==index)r*=.91f;
         if(id.isEmpty()){
             rectPaint(0x50000000);c.drawCircle(x,y,r*.78f,p);

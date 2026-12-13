@@ -9,17 +9,73 @@ import android.view.animation.PathInterpolator;
 final class PageMotion {
     private final MainActivity a;
     private final PathInterpolator ease=new PathInterpolator(.21f,.78f,.22f,1f);
-    private View outgoing;
+    private View outgoing,returnIcon;
+    private boolean returning;
+
     PageMotion(MainActivity owner){a=owner;}
     static boolean enabled(android.content.Context context){
         return ValueAnimator.areAnimatorsEnabled()&&context.getSharedPreferences("haruomi",0).getBoolean("motion",true);
     }
+    void cancelReturn(){
+        if(!returning)return;
+        a.home.animate().cancel();
+        clearReturn();
+    }
+    private void clearReturn(){
+        returning=false;
+        if(returnIcon!=null){
+            returnIcon.animate().cancel();a.root.getOverlay().remove(returnIcon);returnIcon=null;
+        }
+        a.home.setScaleX(1);a.home.setScaleY(1);a.home.resetPivot();
+    }
+    // The system owns the closing Android task. Animate only our own surface
+    // and the pinned icon. No screen capture or app content is needed.
+    void returnHome(String key){
+        cancel();
+        HomeView home=a.home;
+        if(!a.resumed||!enabled(a)||home.getVisibility()!=View.VISIBLE||!home.isLaidOut())return;
+        returning=true;
+        RectF icon=home.pinnedBounds(key);
+        float cx=icon==null?home.getWidth()*.5f:icon.centerX();
+        float cy=icon==null?home.getHeight()*.72f:icon.centerY();
+        home.setPivotX(cx);home.setPivotY(cy);
+        // Start a little larger than the viewport to avoid dark edges.
+        home.setScaleX(1.056f);home.setScaleY(1.056f);
+        home.animate().scaleX(1).scaleY(1).setDuration(365).setInterpolator(ease)
+            .withEndAction(this::clearReturn).start();
+        if(icon==null)return;
+        android.graphics.drawable.Drawable art=a.pinnedIcon(key);
+        if(art==null||art.getConstantState()==null)return;
+        android.widget.ImageView tile=new android.widget.ImageView(a);
+        tile.setImageDrawable(art.getConstantState().newDrawable(a.getResources()).mutate());
+        tile.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        tile.setBackgroundColor(MainActivity.WHITE);
+        tile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        final float radius=icon.width()*(a.flag("square",false)?.305f:.5f);
+        tile.setOutlineProvider(new ViewOutlineProvider(){
+            @Override public void getOutline(View v,Outline o){o.setRoundRect(0,0,v.getWidth(),v.getHeight(),radius);}
+        });
+        tile.setClipToOutline(true);
+        Rect bounds=new Rect();icon.round(bounds);bounds.offset(home.getLeft(),home.getTop());
+        tile.layout(bounds.left,bounds.top,bounds.right,bounds.bottom);
+        tile.setScaleX(1.62f);tile.setScaleY(1.62f);
+        a.root.getOverlay().add(tile);returnIcon=tile;
+        tile.animate().scaleX(1).scaleY(1).setDuration(310).setInterpolator(ease).start();
+    }
     void cancel(){
+        cancelReturn();
         if(outgoing!=null){
             View old=outgoing;outgoing=null;
             old.animate().cancel();a.root.getOverlay().remove(old);
         }
         a.home.animate().cancel();a.home.setAlpha(1);a.home.setScaleX(1);a.home.setScaleY(1);
+    }
+    void returnPage(View card){
+        card.animate().cancel();
+        card.setTranslationY(0);card.setAlpha(1);card.setScaleX(1);card.setScaleY(1);
+        if(!enabled(a)||!a.resumed)return;
+        card.setScaleX(1.034f);card.setScaleY(1.034f);
+        card.animate().scaleX(1).scaleY(1).setDuration(300).setInterpolator(ease).start();
     }
     void enter(View card){
         if(!enabled(a)||!a.resumed)return;

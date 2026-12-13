@@ -408,7 +408,7 @@ final class SettingsPanel extends LinearLayout {
     }
     private void system(){
         section("アプリ情報");
-        link(ABOUT,"バージョン 0.5.4",()->{a.parentPage="settings";a.about();});
+        link(ABOUT,"バージョン 0.5.5",()->{a.parentPage="settings";a.about();});
         section("端末");
         link(ANDROID,Build.MODEL+"   ·   Android "+Build.VERSION.RELEASE,()->a.launch(new Intent(Settings.ACTION_SETTINGS)));
     }

@@ -17,9 +17,10 @@ import java.util.function.BooleanSupplier;
 /** Runs in a separate SDK instrumentation APK, never packaged with the launcher. */
 public final class HomeCheck extends Instrumentation {
     MainActivity a;
-    private boolean settingsOnly,screenshots,overlayOnly,featuresOnly,positionOnly,keyboardOnly;
+    private boolean motionOnly,settingsOnly,screenshots,overlayOnly,featuresOnly,positionOnly,keyboardOnly;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        motionOnly=b!=null&&"true".equals(b.getString("motion"));
         settingsOnly=b!=null&&"true".equals(b.getString("settings"));
         screenshots=b!=null&&Boolean.parseBoolean(b.getString("screenshots"));
         overlayOnly=b!=null&&"true".equals(b.getString("overlay"));
@@ -389,12 +390,73 @@ public final class HomeCheck extends Instrumentation {
             runOnMainSync(()->{a.sp.edit().putBoolean("mediaSessions",prior).apply();a.refreshIsland();});
         }
     }
+    private void checkMotion() throws Exception {
+        String id="@jp.haruomi.space.testfixture";
+        HomeSlots before=a.slots;
+        boolean motion=a.flag("motion",true);
+        try{
+            runOnMainSync(()->{
+                a.sp.edit().putBoolean("motion",true).apply();
+                a.slots=new HomeSlots(java.util.Collections.emptyList());
+                a.slots.place(0,id);
+                a.pinned.put(id,new android.graphics.drawable.ColorDrawable(0xffcc5544));
+                a.home.focusSlot(0);a.home.invalidate();
+            });
+            until(()->a.home.pinnedBounds(id)!=null,"External icon has a live destination");
+            final boolean[] checks=new boolean[3];
+            runOnMainSync(()->{
+                a.motion.returnHome(id);
+                checks[0]=!PageMotion.enabled(a)||(a.home.getScaleX()>1&&a.home.getAlpha()==1
+                    &&field(PageMotion.class,a.motion,"returnIcon")!=null);
+                a.motion.cancelReturn();
+                checks[1]=a.home.getScaleX()==1&&field(PageMotion.class,a.motion,"returnIcon")==null;
+                a.sp.edit().putBoolean("motion",false).apply();a.motion.returnHome(id);
+                checks[2]=a.home.getScaleX()==1&&field(PageMotion.class,a.motion,"returnIcon")==null;
+                a.sp.edit().putBoolean("motion",true).apply();a.motion.returnHome(id);
+            });
+            for(boolean ok:checks)if(!ok)throw new AssertionError("Return, cancellation or motion toggle");
+            until(()->a.home.getScaleX()==1&&a.home.getAlpha()==1&&field(PageMotion.class,a.motion,"returnIcon")==null,
+                "External return settles and releases overlay");
+            runOnMainSync(()->{a.motion.returnHome(null);a.open("calc");});
+            until(()->"calc".equals(a.current)&&a.home.getScaleX()==1,"Fast switch cancels return");
+            runOnMainSync(a::showHome);
+            until(()->a.home.isShown()&&field(PageMotion.class,a.motion,"outgoing")==null,"Internal close still completes");
+            ActivityMonitor monitor=addMonitor(LockActivity.class.getName(),null,false);
+            runOnMainSync(a.controller::showLock);
+            Activity lock=waitForMonitorWithTimeout(monitor,75000);removeMonitor(monitor);
+            if(lock==null)throw new AssertionError("Missing clock activity");
+            View decor=lock.getWindow().getDecorView();
+            until(()->find(decor,LockFace.class)!=null&&find(decor,LockFace.class).getHeight()>0,"Lock view ready");
+            LockFace face=(LockFace)find(decor,LockFace.class);
+            runOnMainSync(()->{
+                float x=face.getWidth()/2f,y=face.getHeight()*.65f;
+                long t=SystemClock.uptimeMillis()-200;
+                emit(face,0,x,y,t,t);emit(face,2,x,y-a.dp(30),t,t+100);
+                checks[0]=!PageMotion.enabled(a)||face.getTranslationY()<0;
+                emit(face,3,x,y-a.dp(30),t,t+180);
+            });
+            if(!checks[0])throw new AssertionError("Clock did not follow drag");
+            until(()->face.getTranslationY()==0&&face.getAlpha()==1&&!lock.isFinishing(),"Cancel restores clock");
+            runOnMainSync(()->{
+                swipe(face);
+                checks[1]=!PageMotion.enabled(a)||face.getTranslationY()<0;
+            });
+            if(!checks[1])throw new AssertionError("Clock snapped back on release");
+            until(()->a.resumed&&a.current.isEmpty()&&a.home.getScaleX()==1,"Unlock returns home without duplicate zoom");
+        }finally{
+            runOnMainSync(()->{
+                a.motion.cancelReturn();a.slots=before;a.pinned.remove(id);
+                a.sp.edit().putBoolean("motion",motion).apply();a.home.invalidate();
+            });
+        }
+    }
     @Override public void onStart(){
         Bundle report=new Bundle();
         try{
             Intent i=Intent.makeMainActivity(new ComponentName(getTargetContext(),MainActivity.class));
             a=(MainActivity)startActivitySync(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             until(()->a.resumed&&a.loaded&&a.home.readyForInput(),"Home and Android apps loaded");
+            if(motionOnly){checkMotion();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(settingsOnly){checkSettings();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(keyboardOnly){checkKeyboard();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(featuresOnly){checkFeatures();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}

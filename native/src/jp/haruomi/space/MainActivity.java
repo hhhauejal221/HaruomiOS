@@ -107,6 +107,7 @@ public class MainActivity extends Activity {
     HomeView home;
     PageMotion motion;
     boolean appReturn;
+    private String returningApp;
     SharedPreferences sp;
     boolean wifi,loaded,resumed,prepared;
     int battery=-1,select=-1,track,tab=0,preset=300;
@@ -284,7 +285,12 @@ public class MainActivity extends Activity {
         }
         BarService.resume(this);
         if(settingsPanel!=null)settingsPanel.refresh();
-        if(appReturn){appReturn=false;if(current.isEmpty())motion.land();else if(page!=null)motion.enter(page);}
+        if(appReturn){
+            appReturn=false;
+            if(current.isEmpty())motion.returnHome(returningApp);
+            else if(page!=null)motion.returnPage(page);
+            returningApp=null;
+        }
         Weather.start(home,sp);
         devicePhotos.resume();cloudPhotos.resume();browser.resume();
         lastMinute=-1;handler.removeCallbacks(ticker);handler.post(ticker);
@@ -295,11 +301,15 @@ public class MainActivity extends Activity {
         catch(RuntimeException failed){quietHandoff=false;throw failed;}
     }
     @Override protected void onPause(){
-        notifications.pause();home.stopPaging();resumed=false;media.stop();island.collapse();island.update();
+        motion.cancelReturn();notifications.pause();home.stopPaging();resumed=false;media.stop();island.collapse();island.update();
         BarService.leave(quietHandoff||waitingOverlay||isChangingConfigurations());
         browser.pause();Weather.stop(home);devicePhotos.detach();wakeClock.pause();handler.removeCallbacks(ticker);if(playing())mp.pause();super.onPause();
     }
     @Override protected void onStop(){
+        // Also catch apps entered through Recents or another launcher. Exclude
+        // the clock, activity results and display-off transitions.
+        if(!quietHandoff&&!waitingOverlay&&!isChangingConfigurations()&&!LockActivity.visible
+                &&current.isEmpty()&&getSystemService(PowerManager.class).isInteractive())appReturn=true;
         wakeClock.stop();
         super.onStop();
     }
@@ -308,7 +318,7 @@ public class MainActivity extends Activity {
         if(mp!=null)mp.release();mp=null;worker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy();
     }
     @Override public void onConfigurationChanged(Configuration conf){
-        super.onConfigurationChanged(conf);scale=getResources().getDisplayMetrics().density;home.clearBackground();bars();
+        motion.cancelReturn();super.onConfigurationChanged(conf);scale=getResources().getDisplayMetrics().density;home.clearBackground();bars();
         if(current.equals("drawer"))root.post(()->{if(current.equals("drawer"))drawer();});
     }
     @Override public void onBackPressed(){
@@ -469,7 +479,8 @@ public class MainActivity extends Activity {
                 if(actual!=null&&launchers.containsKey("@"+actual.getPackageName()))id="@"+actual.getPackageName();
             }
             startActivity(i);
-            if(id!=null){appReturn=true;remember(id);}
+            if(id!=null||current.isEmpty()){appReturn=true;returningApp=id;}
+            if(id!=null)remember(id);
         }catch(RuntimeException ex){
             notice("対応するアプリが見つかりません");
         }
@@ -807,7 +818,7 @@ public class MainActivity extends Activity {
         parentPage="";settings();settingsPanel.show(SettingsIndex.Section.LOCK);
     }
     void about(){
-        screen("about");heading("HARUOMI OS    /    0.5.4");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        screen("about");heading("HARUOMI OS    /    0.5.5");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
         add(txt("ホームを上にスワイプするとアプリ一覧。左上から下にスワイプすると通知、右上からはコントロールセンターを開きます。",17,WHITE));
         add(txt("ホームの＋でアプリを追加します。1ページに8個まで置けて、ドックの4個は別枠です。左右にスワイプしてページを切り替え、アイコンを長押しして入れ替えや取り外しができます。",16,WHITE));
         add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));

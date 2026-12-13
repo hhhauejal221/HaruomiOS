@@ -1,4 +1,7 @@
-<set xmlns:android="http://schemas.android.com/apk/res/android" android:interpolator="@android:interpolator/fast_out_slow_in">
-    <scale android:fromXScale="1" android:toXScale="0.76" android:fromYScale="1" android:toYScale="0.76" android:pivotX="50%" android:pivotY="88%" android:duration="240"/>
-    <alpha android:fromAlpha="1" android:toAlpha="0" android:duration="210"/>
+<set xmlns:android="http://schemas.android.com/apk/res/android" android:shareInterpolator="false">
+    <scale android:fromXScale="1" android:toXScale="0.48" android:fromYScale="1" android:toYScale="0.48"
+        android:pivotX="50%" android:pivotY="83%" android:duration="295"
+        android:interpolator="@interpolator/haru_settle"/>
+    <alpha android:fromAlpha="1" android:toAlpha="0" android:startOffset="30" android:duration="230"
+        android:interpolator="@android:interpolator/fast_out_slow_in"/>
 </set>

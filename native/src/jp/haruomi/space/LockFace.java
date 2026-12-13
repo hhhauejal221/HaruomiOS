@@ -26,7 +26,11 @@ final class LockFace extends View {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private Bitmap eclipse,wall;
     private final int wallID;
-    private float density,w,h,startX,startY,drag,dy;
+    private float density,w,h,startX,startY,baseLift,speed;
+    private boolean committed;
+    private View backdrop;
+    private final android.view.animation.PathInterpolator settle=
+        new android.view.animation.PathInterpolator(.2f,.72f,.18f,1f);
     private int pressed;
     private String charge="";
     private List<String> notices=Collections.emptyList();
@@ -63,7 +67,7 @@ final class LockFace extends View {
         preview=owner==null;design=draft;widgets=new LockWidgets(pref,design);
         wallID=pref.getInt("clockWall",-1);
         buttons=pref.getBoolean("shortcuts",true);
-        vibrate=pref.getBoolean("vibrate",true);motion=pref.getBoolean("motion",true);
+        vibrate=pref.getBoolean("vibrate",true);motion=PageMotion.enabled(a);
         ColorMatrix m=new ColorMatrix();m.setSaturation(0);
         m.postConcat(new ColorMatrix(new float[]{1.44f,0,0,0,-4,0,1.44f,0,0,-4,0,0,1.44f,0,-4,0,0,0,1,0}));
         silver=new ColorMatrixColorFilter(m);
@@ -81,7 +85,7 @@ final class LockFace extends View {
         if(Wallpapers.builtIn(wallID)){
             new Thread(()->{
                 Bitmap background=Wallpapers.load(a,wallID,"square.webp",preview?3:1);
-                handler.post(()->{if(!a.isDestroyed()){wall=background;invalidate();}});
+                handler.post(()->{if(!a.isDestroyed()){wall=background;if(backdrop!=null)backdrop.invalidate();else invalidate();}});
             },"LockWallpaper").start();
         }
         if(preview||design.style<LockDesign.BLACK){
@@ -139,7 +143,51 @@ final class LockFace extends View {
         }
         return first-dp(5);
     }
-    void reset(){pressed=0;drag=0;invalidate();}
+    // Keep the wallpaper opaque and stationary. Only the foreground render node
+    // moves, so dragging never has to redraw the sphere or query the widgets.
+    View surface(){
+        android.widget.FrameLayout layers=new android.widget.FrameLayout(getContext());
+        backdrop=new View(getContext()){
+            @Override protected void onDraw(Canvas canvas){drawWallpaper(canvas);}
+        };
+        backdrop.setBackgroundColor(BASE);
+        setBackground(null);
+        layers.addView(backdrop,-1,-1);layers.addView(this,-1,-1);
+        return layers;
+    }
+    private void rest(){
+        setTranslationY(0);setScaleX(1);setScaleY(1);setAlpha(1);
+    }
+    void reset(){
+        committed=false;pressed=0;speed=0;animate().cancel();invalidate();
+        if(!motion||!isAttachedToWindow()||getTranslationY()==0){rest();return;}
+        animate().translationY(0).scaleX(1).scaleY(1).alpha(1)
+            .setDuration(215).setInterpolator(settle).start();
+    }
+    void interrupt(){
+        animate().cancel();committed=false;pressed=0;speed=0;rest();invalidate();
+    }
+    private void follow(float up){
+        if(!motion)return;
+        float distance=UnlockMotion.travel(h,density);
+        float lift=UnlockMotion.lift(up,distance);
+        float fraction=lift/Math.max(1,distance);
+        setTranslationY(-lift);setScaleX(1-.042f*fraction);setScaleY(getScaleX());
+        setAlpha(1-.34f*fraction);
+    }
+    void depart(Runnable finish){
+        committed=true;pressed=0;animate().cancel();
+        if(!motion||!PageMotion.enabled(getContext())||!isAttachedToWindow()||!isShown()||h<1){
+            finish.run();return;
+        }
+        float distance=UnlockMotion.travel(h,density),lift=Math.max(0,-getTranslationY());
+        // Continue from the last frame, including a partially completed swipe.
+        float end=Math.max(distance*.56f,lift+(distance-lift)*.62f);
+        animate().translationY(-end).scaleX(.95f).scaleY(.95f).alpha(.61f)
+            .setDuration(UnlockMotion.finishMs(lift,distance,speed))
+            .setInterpolator(new android.view.animation.PathInterpolator(.17f,.35f,.42f,.91f))
+            .withEndAction(finish).start();
+    }
     private float dp(float n){return n*density;}
     private void color(int value){
         p.setStyle(Paint.Style.FILL);p.setColor(value);p.setColorFilter(null);p.setShader(null);
@@ -259,13 +307,8 @@ final class LockFace extends View {
             c.drawLine(xc-side*.147f,y-side*.398f,xc+side*.147f,y-side*.398f,p);
         }
     }
-    @Override protected void onDraw(Canvas c){
-        android.util.DisplayMetrics display=getResources().getDisplayMetrics();
-        density=display.density;
-        if(preview)density*=Math.min(getWidth()/(float)display.widthPixels,getHeight()/(float)display.heightPixels);
+    private void drawWallpaper(Canvas c){
         if(design.style==LockDesign.BLACK)c.drawColor(Color.BLACK);
-        w=getWidth()-getPaddingLeft()-getPaddingRight();h=getHeight()-getPaddingTop()-getPaddingBottom();
-        if(w<1||h<1)return;
         if(wall!=null){
             float s=Math.max(getWidth()/(float)wall.getWidth(),getHeight()/(float)wall.getHeight());
             float left=(getWidth()-wall.getWidth()*s)/2,top=(getHeight()-wall.getHeight()*s)/2;
@@ -273,7 +316,15 @@ final class LockFace extends View {
             imageBox.set(left,top,getWidth()-left,getHeight()-top);
             c.drawBitmap(wall,null,imageBox,p);p.setColorFilter(null);c.drawColor(0x73000000);
         }
-        c.save();c.translate(getPaddingLeft(),getPaddingTop()-drag*.29f);
+    }
+    @Override protected void onDraw(Canvas c){
+        android.util.DisplayMetrics display=getResources().getDisplayMetrics();
+        density=display.density;
+        if(preview)density*=Math.min(getWidth()/(float)display.widthPixels,getHeight()/(float)display.heightPixels);
+        if(preview)drawWallpaper(c);
+        w=getWidth()-getPaddingLeft()-getPaddingRight();h=getHeight()-getPaddingTop()-getPaddingBottom();
+        if(w<1||h<1)return;
+        c.save();c.translate(getPaddingLeft(),getPaddingTop());
         Calendar now=Calendar.getInstance();
         String hh=String.format(Locale.US,"%02d",now.get(Calendar.HOUR_OF_DAY)), mm=String.format(Locale.US,"%02d",now.get(Calendar.MINUTE));
         String date=(now.get(Calendar.MONTH)+1)+"月"+now.get(Calendar.DAY_OF_MONTH)+"日   "+DAYS[now.get(Calendar.DAY_OF_WEEK)-1]+"曜日";
@@ -327,24 +378,37 @@ final class LockFace extends View {
         if(buttons&&cameraButton.contains(x,y))return 3;
         return 0;
     }
-    @Override public boolean performClick(){if(preview)return false;super.performClick();done(1);return true;}
+    @Override public boolean performClick(){
+        if(preview||committed)return false;
+        super.performClick();done(1);return true;
+    }
     private void done(int hit){
+        if(committed)return;
+        committed=true;pressed=0;invalidate();
         if(vibrate)performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        reset();owner.leave(hit==2?"clock":hit==3?"camera":"home");
+        owner.leave(hit==2?"clock":hit==3?"camera":"home");
     }
     @Override public boolean onTouchEvent(MotionEvent e){
         if(preview)return false;
+        if(committed)return true;
         float x=e.getX()-getPaddingLeft(),y=e.getY()-getPaddingTop();
+        // Local coordinates move with this view. Raw deltas stay stable as it lifts.
+        float up=startY-e.getRawY(),dx=e.getRawX()-startX;
         switch(e.getActionMasked()){
             case MotionEvent.ACTION_DOWN:
-                startX=x;startY=y;pressed=target(x,y);drag=0;invalidate();break;
+                animate().cancel();
+                float limit=UnlockMotion.travel(h,density),lift=Math.max(0,-getTranslationY());
+                baseLift=lift*limit/(.85f*Math.max(1,limit-lift));
+                startX=e.getRawX();startY=e.getRawY();speed=0;
+                pressed=target(x,y);invalidate();break;
             case MotionEvent.ACTION_MOVE:
-                if(motion)drag=Math.min(h*.18f,Math.max(0,startY-y));
-                invalidate();break;
+                follow(baseLift+up);break;
             case MotionEvent.ACTION_UP:
-                dy=startY-y;
-                if(dy>Math.min(h*.12f,dp(64))&&dy>Math.abs(x-startX)){performClick();return true;}
-                if(pressed>0&&target(x,y)==pressed&&Math.hypot(x-startX,y-startY)<dp(20)){
+                if(UnlockMotion.accepts(dx,up,h,density)){
+                    speed=1000f*up/Math.max(1,e.getEventTime()-e.getDownTime())/density;
+                    performClick();return true;
+                }
+                if(pressed>0&&target(x,y)==pressed&&Math.hypot(dx,up)<dp(20)){
                     if(pressed==1)performClick();else done(pressed);
                 }else reset();break;
             case MotionEvent.ACTION_CANCEL:reset();break;
