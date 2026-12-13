@@ -8,12 +8,16 @@ import android.graphics.Insets;
 import android.os.*;
 import android.view.*;
 
-/** A manual clock preview. Android alone owns screen wake and authentication. */
+/** Clock and opt-in notification counts only. Credentials stay with Android. */
 public final class LockActivity extends Activity {
     private LockFace face;
-    private boolean full;
+    static boolean visible;
+    private boolean full,automatic,awaiting;
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
+        automatic=getIntent().getBooleanExtra("wake",false);
+        setShowWhenLocked(automatic);
+        visible=true;
         android.content.SharedPreferences prefs=getSharedPreferences("haruomi",MODE_PRIVATE);
         full=prefs.getBoolean("full",true);
         face=new LockFace(this,prefs);
@@ -43,29 +47,55 @@ public final class LockActivity extends Activity {
     }
     @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);face.requestLayout();face.invalidate();bars();}
     @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused)bars();}
-    private boolean unavailable(){
+    private boolean interactive(){
         PowerManager power=getSystemService(PowerManager.class);
-        KeyguardManager guard=getSystemService(KeyguardManager.class);
-        return power==null||!power.isInteractive()||guard==null||guard.isKeyguardLocked();
+        return power!=null&&power.isInteractive();
     }
     @Override protected void onResume(){
         super.onResume();
-        if(unavailable()){finish();return;}
+        if(!automatic&&!interactive()){finish();return;}
         face.start();
     }
     @Override protected void onPause(){
         face.stop();
-        if(!isFinishing()&&unavailable())finish();
+        if(!automatic&&!interactive()&&!isFinishing())finish();
         super.onPause();
     }
     @Override protected void onStop(){
-        // Also close if the display turned off after onPause or this task went to the background.
-        if(!isFinishing()&&!isChangingConfigurations())finish();
+        if(!isFinishing()&&!isChangingConfigurations()&&!awaiting&&(!automatic||interactive()))finish();
         super.onStop();
     }
-    void leave(String shortcut){
-        if(isDestroyed()||isFinishing())return;
-        if(!unavailable())setResult(RESULT_OK,new Intent().putExtra("shortcut",shortcut));
+    @Override protected void onDestroy(){
+        visible=false;
+        super.onDestroy();
+    }
+    private void done(String shortcut){
+        if(isFinishing()||isDestroyed())return;
+        KeyguardManager km=getSystemService(KeyguardManager.class);
+        if(km!=null&&!km.isKeyguardLocked()&&interactive()){
+            if(!automatic)setResult(RESULT_OK,new Intent().putExtra("shortcut",shortcut));
+            else if("camera".equals(shortcut)||"clock".equals(shortcut)){
+                try{
+                    startActivity(new Intent(this,MainActivity.class).setAction("jp.haruomi.space.CLOCK_SHORTCUT")
+                        .putExtra("shortcut",shortcut).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP));
+                }catch(RuntimeException ignored){}
+            }
+        }
         finish();
+    }
+    void leave(String shortcut){
+        if(isFinishing()||isDestroyed()||awaiting||!interactive())return;
+        KeyguardManager km=getSystemService(KeyguardManager.class);
+        if(km==null){finish();return;}
+        if(!km.isKeyguardLocked()){done(shortcut);return;}
+        // Only Android decides whether device authentication is needed.
+        awaiting=true;
+        try{
+            km.requestDismissKeyguard(this,new KeyguardManager.KeyguardDismissCallback(){
+                @Override public void onDismissSucceeded(){done(shortcut);}
+                @Override public void onDismissCancelled(){awaiting=false;face.reset();}
+                @Override public void onDismissError(){finish();}
+            });
+        }catch(RuntimeException refused){finish();}
     }
 }

@@ -8,13 +8,14 @@ import java.io.*;
 import java.util.*;
 import org.json.*;
 
-/** Decorative clock shown by a manual action in HaruomiOS. */
+/** Clock artwork for a manual preview or the screen-off task. */
 final class LockFace extends View {
     private static final int BASE=0xff09090b, WHITE=0xfffafafa, RED=0xffff4137;
     private static final String[] DAYS={"日","月","火","水","木","金","土"};
     private static final Typeface MEDIUM=Typeface.create("sans-serif-medium",Typeface.NORMAL);
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final LockActivity owner;
+    private final SharedPreferences settings;
     private final int style;
     private final boolean useDots,buttons,vibrate,motion;
     private final HashMap<Character,int[]> font=new HashMap<>();
@@ -22,10 +23,14 @@ final class LockFace extends View {
     private final ColorMatrixColorFilter silver;
     private final RectF imageBox=new RectF();
     private final Handler handler=new Handler(Looper.getMainLooper());
-    private Bitmap eclipse;
+    private Bitmap eclipse,wall;
+    private final int wallID;
     private float density,w,h,startX,startY,drag,dy;
     private int pressed;
     private String charge="";
+    private List<String> notices=Collections.emptyList();
+    private final android.text.TextPaint caption=new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF chip=new RectF();
     private boolean live;
     private int shownMinute=-1;
     private final Runnable tick=new Runnable(){
@@ -35,6 +40,7 @@ final class LockFace extends View {
             int minute=(int)(time/60000);
             if(shownMinute!=minute){
                 shownMinute=minute;
+                Weather.refresh(settings,false);
                 try{
                     int n=getContext().getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
                     charge=n>=0&&n<=100?n+"%":"";
@@ -45,7 +51,8 @@ final class LockFace extends View {
         }
     };
     LockFace(LockActivity a,SharedPreferences pref){
-        super(a);owner=a;
+        super(a);owner=a;settings=pref;
+        wallID=pref.getInt("clockWall",-1);
         style=pref.getInt("faceStyle",0);
         useDots=pref.getBoolean("dots",true);buttons=pref.getBoolean("shortcuts",true);
         vibrate=pref.getBoolean("vibrate",true);motion=pref.getBoolean("motion",true);
@@ -63,6 +70,12 @@ final class LockFace extends View {
                 font.put(k.charAt(0),glyph);
             }
         }catch(Exception ignored){}
+        if(Wallpapers.builtIn(wallID)){
+            new Thread(()->{
+                Bitmap background=Wallpapers.load(a,wallID,"square.webp",1);
+                handler.post(()->{if(!a.isDestroyed()){wall=background;invalidate();}});
+            },"LockWallpaper").start();
+        }
         if(style!=2){
             int display=Math.max(getResources().getDisplayMetrics().widthPixels,getResources().getDisplayMetrics().heightPixels);
             new Thread(()->{
@@ -75,8 +88,36 @@ final class LockFace extends View {
             },"Eclipse").start();
         }
     }
-    void start(){live=true;shownMinute=-1;handler.removeCallbacks(tick);tick.run();}
-    void stop(){live=false;handler.removeCallbacks(tick);}
+    void start(){Weather.start(this,settings);LockNotifications.attach(this);live=true;shownMinute=-1;handler.removeCallbacks(tick);tick.run();}
+    void stop(){Weather.stop(this);LockNotifications.detach(this);live=false;handler.removeCallbacks(tick);}
+    void setNotices(List<String> lines){
+        notices=lines;
+        String desc="HaruomiOS ロック画面。上にスワイプして戻る";
+        if(!lines.isEmpty())desc+="。"+android.text.TextUtils.join("、",lines.subList(0,Math.min(3,lines.size())));
+        setContentDescription(desc);invalidate();
+    }
+    // Return the remaining lower boundary for the artwork.
+    private float notificationArea(Canvas canvas,float space,float bottom){
+        if(notices.isEmpty()||space<dp(136))return bottom;
+        int rows=Math.min(notices.size(),space>dp(460)?3:space>dp(280)?2:1);
+        float row=Math.min(dp(49),Math.max(dp(32),h*.065f));
+        float width=Math.min(w*.87f,dp(422)),left=(w-width)/2;
+        float first=bottom-row*rows;
+        caption.setTextSize(Math.min(dp(15),row*.4f));caption.setTypeface(MEDIUM);
+        caption.setTextAlign(Paint.Align.LEFT);caption.setColor(WHITE);
+        for(int j=0;j<rows;j++){
+            float y=first+row*(j+.5f);
+            chip.set(left,y-row*.44f,left+width,y+row*.44f);
+            color(0xd1242429);canvas.drawRoundRect(chip,row*.42f,row*.42f,p);
+            pen(0x58ffffff,Math.max(1,dp(.8f)));canvas.drawRoundRect(chip,row*.42f,row*.42f,p);
+            color(RED);canvas.drawCircle(left+row*.48f,y,row*.084f,p);
+            String extra=(j==rows-1&&notices.size()>rows)?"  ＋"+(notices.size()-rows):"";
+            float usable=width-row*1.25f-caption.measureText(extra);
+            String label=android.text.TextUtils.ellipsize(notices.get(j),caption,Math.max(0,usable),android.text.TextUtils.TruncateAt.MIDDLE).toString();
+            canvas.drawText(label+extra,left+row*.84f,y-(caption.ascent()+caption.descent())*.5f,caption);
+        }
+        return first-dp(5);
+    }
     void reset(){pressed=0;drag=0;invalidate();}
     private float dp(float n){return n*density;}
     private void color(int value){
@@ -180,6 +221,13 @@ final class LockFace extends View {
         density=getResources().getDisplayMetrics().density;
         w=getWidth()-getPaddingLeft()-getPaddingRight();h=getHeight()-getPaddingTop()-getPaddingBottom();
         if(w<1||h<1)return;
+        if(wall!=null){
+            float s=Math.max(getWidth()/(float)wall.getWidth(),getHeight()/(float)wall.getHeight());
+            float left=(getWidth()-wall.getWidth()*s)/2,top=(getHeight()-wall.getHeight()*s)/2;
+            color(WHITE);p.setColorFilter(Wallpapers.filter(wallID));
+            imageBox.set(left,top,getWidth()-left,getHeight()-top);
+            c.drawBitmap(wall,null,imageBox,p);p.setColorFilter(null);c.drawColor(0x73000000);
+        }
         c.save();c.translate(getPaddingLeft(),getPaddingTop()-drag*.29f);
         Calendar now=Calendar.getInstance();
         String hh=String.format(Locale.US,"%02d",now.get(Calendar.HOUR_OF_DAY)), mm=String.format(Locale.US,"%02d",now.get(Calendar.MINUTE));
@@ -188,7 +236,15 @@ final class LockFace extends View {
         float r=Math.min(dp(30),Math.min(h*.069f,w*.069f));
         float barY=h-Math.max(h*.122f,dp(32)+r);
         float top=Math.max(h*.124f,dp(49)),bottom=barY-r-Math.min(dp(23),h*.03f);
-        float available=bottom-top,center=(top+bottom)*.5f;
+        if(Weather.enabled(settings)){
+            float y=Math.max(dp(28),h*.055f)+Math.max(dp(33),h*.044f);
+            float f=Math.min(dp(19),Math.min(w*.042f,h*.039f));
+            Weather.draw(c,settings,w*.5f,y,w*.6f,f);
+            text(c,"Open-Meteo",w*.5f,y+f*1.04f,Math.min(f*.68f,dp(11)),0xccffffff,MEDIUM);
+            top=Math.max(top,y+f*1.9f);
+        }
+        bottom=notificationArea(c,bottom-top,bottom);
+        float available=Math.max(1,bottom-top),center=(top+bottom)*.5f;
         float fs=Math.min(dp(22),Math.min(h*.034f,w*.043f));
         if(style==2||available<dp(127)){
             float width=Math.min(w*.78f,available*1.8f);

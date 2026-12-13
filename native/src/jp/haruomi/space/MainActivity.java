@@ -18,12 +18,13 @@ import org.json.*;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
+import static jp.haruomi.space.HomeSlots.*;
 
 /** Entirely local Android UI. External apps are launched using their exported launcher intents. */
 public class MainActivity extends Activity {
     static final int BG=0xff111112,WHITE=0xfff7f7f6,RED=0xffff4037,CARD=0xff252527,MID=0xffb6b6ba;
     static final String[] keys={"clock","cal","gallery","calc","notes","music","dot","settings","web","camera","todo","history","drawer","quick","about"};
-    static final String[] titles={"時計","カレンダー","写真","電卓","メモ","ミュージック","ドット絵","設定","ウェブ検索","カメラ","ToDo","最近使ったアプリ","アプリ一覧","クイック設定","HaruomiOS について"};
+    static final String[] titles={"時計","カレンダー","写真","電卓","メモ","ミュージック","ドット絵","設定","ウェブ検索","カメラ","ToDo","最近使ったアプリ","アプリ一覧","コントロールセンター","HaruomiOS について"};
     static final int MATCH=-1,WRAP=-2;
     final Handler handler=new Handler(Looper.getMainLooper());
     final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -31,7 +32,8 @@ public class MainActivity extends Activity {
     final Map<String,Drawable> pinned=new HashMap<>();
     final android.util.LruCache<ComponentName,Drawable.ConstantState> iconCache=new android.util.LruCache<>(60);
     volatile int listing;
-    void leaveList(){listing++;results=null;filter=null;}
+    DevicePhotos devicePhotos;
+    void leaveList(){devicePhotos.detach();listing++;results=null;filter=null;}
     final class AppImage extends ImageView {
         final ComponentName target;
         final int version;
@@ -64,15 +66,20 @@ public class MainActivity extends Activity {
 
     final Map<String,String> labels=new HashMap<>();
     final ArrayList<String> recent=new ArrayList<>();
-    final ArrayList<String> musicNames=new ArrayList<>(Arrays.asList("Orbit","Dusk"));
-    final ArrayList<Uri> tracks=new ArrayList<>(Arrays.asList(null,null));
+    static final String[] SONGS={"Orbit","Dusk","Neon","Rain","Metro","Luna"};
+    final ArrayList<String> musicNames=new ArrayList<>(Arrays.asList(SONGS));
+    final ArrayList<Uri> tracks=new ArrayList<>(Collections.nCopies(SONGS.length,(Uri)null));
     final Map<String,ComponentName> launchers=new LinkedHashMap<>();
-    static final String[] defaults={"clock","cal","gallery","calc","notes","music","dot","settings","web","camera","todo","history"};
+    HomeSlots slots;
+    final Set<String> hidden=new LinkedHashSet<>();
+    ExternalBar externalBar;
+    WakeClock wakeClock;
+    boolean openingExternal,waitingOverlay;
     FrameLayout root;
     LauncherController controller;
     GestureBar handle;
-    AlertDialog panel;
-    boolean systemBarUp,keyboardUp;
+    Dialog panel;
+    boolean keyboardUp;
     private int systemEdge;
     HomeView home;
     SharedPreferences sp;
@@ -98,13 +105,21 @@ public class MainActivity extends Activity {
             if(current.equals("clock")&&timerDisplay!=null)updateClock();
             if(current.equals("music"))updateAudio();
             int min=Calendar.getInstance().get(Calendar.MINUTE);
-            if(min!=lastMinute){lastMinute=min;refreshStatus();home.invalidate();}
+            if(min!=lastMinute){lastMinute=min;refreshStatus();Weather.refresh(sp,false);home.invalidate();}
             handler.postDelayed(this,tab==1&&current.equals("clock")&&swStart!=0?90:500);
         }
     };
     @Override protected void onCreate(Bundle s){
         super.onCreate(s);scale=getResources().getDisplayMetrics().density;sp=getSharedPreferences("haruomi",MODE_PRIVATE);
+        ArrayList<String> saved=new ArrayList<>();
+        for(int i=0;i<sp.getInt("slotCount",DOCK_END);i++)saved.add(get("slot"+i,i<DOCK_END?DEFAULTS[i]:""));
+        slots=new HomeSlots(saved);
+        hidden.addAll(sp.getStringSet("hidden",Collections.emptySet()));
+        devicePhotos=new DevicePhotos(this);
         controller=new LauncherController(this);
+        externalBar=new ExternalBar(this);
+        wakeClock=new WakeClock(this);
+        waitingOverlay=s!=null&&s.getBoolean("waitingOverlay");
         root=new FrameLayout(this);root.setBackgroundColor(BG);
         home=new HomeView(this);root.addView(home,new FrameLayout.LayoutParams(MATCH,MATCH));
         handle=new GestureBar(this);root.addView(handle,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
@@ -114,7 +129,6 @@ public class MainActivity extends Activity {
             systemEdge=GestureBar.systemEdge(i);
             if(Build.VERSION.SDK_INT>=30){
                 int flags=WindowInsets.Type.displayCutout()|WindowInsets.Type.ime();
-                systemBarUp=i.isVisible(WindowInsets.Type.navigationBars());
                 keyboardUp=i.isVisible(WindowInsets.Type.ime());
                 if(!flag("full",true))flags|=WindowInsets.Type.navigationBars();
                 Insets in=i.getInsets(flags);v.setPadding(in.left,in.top,in.right,in.bottom);
@@ -122,9 +136,10 @@ public class MainActivity extends Activity {
             syncBar();
             return i;
         });
-        for(String id:get("recent","").split(","))if(!id.isEmpty())recent.add(id);
-        track=opt("track",0);bars();getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        for(String id:get("recent","").split(","))if(!id.isEmpty()&&!isHidden(id))recent.add(id);
+        track=opt("track",0);if(track<0||track>=SONGS.length)track=0;bars();getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         home.postDelayed(this::scanApps,1000);
+        handleReturn(getIntent());
     }
     boolean handleEnabled(){return flag("full",true)&&flag("handle",true);}
     int handleSpace(){
@@ -134,17 +149,17 @@ public class MainActivity extends Activity {
     }
     void syncBar(){
         FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)handle.getLayoutParams();
-        int edge=Math.max(dp(28),systemEdge)+(flag("highBar",false)?dp(24):0);
+        int edge=keyboardUp?0:Math.max(dp(28),systemEdge)+(flag("highBar",false)?dp(24):0);
         int width=dp(224),height=dp(48);
         if(p.bottomMargin!=edge||p.width!=width||p.height!=height){
             p.width=width;p.height=height;p.bottomMargin=edge;
             handle.setLayoutParams(p);
             home.invalidate();
         }
-        int wanted=handleEnabled()&&!systemBarUp&&!keyboardUp?View.VISIBLE:View.GONE;
+        int wanted=handleEnabled()?View.VISIBLE:View.GONE;
         if(handle.getVisibility()!=wanted)handle.setVisibility(wanted);
         if(page!=null){
-            int bottom=keyboardUp?0:handleSpace();
+            int bottom=handleSpace();
             if(page.getPaddingBottom()!=bottom)page.setPadding(0,0,0,bottom);
         }
     }
@@ -159,10 +174,54 @@ public class MainActivity extends Activity {
         }else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|(full?View.SYSTEM_UI_FLAG_HIDE_NAVIGATION:0));
     }
     @Override public void onWindowFocusChanged(boolean yes){super.onWindowFocusChanged(yes);if(yes)bars();}
-    @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);controller.newIntent(i);}
-    @Override protected void onResume(){super.onResume();resumed=true;controller.resume();lastMinute=-1;handler.removeCallbacks(ticker);handler.post(ticker);}
-    @Override protected void onPause(){resumed=false;handler.removeCallbacks(ticker);if(playing())mp.pause();super.onPause();}
-    @Override protected void onDestroy(){controller.detach();dismissPanel();if(mp!=null)mp.release();mp=null;worker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy();}
+    private void handleReturn(Intent i){
+        if(i==null)return;
+        String action=i.getAction();
+        if(ExternalBar.HOME.equals(action)||ExternalBar.HISTORY.equals(action)){
+            dismissPanel();showHome();
+            if(ExternalBar.HISTORY.equals(action))history();
+        }else if("jp.haruomi.space.CLOCK_SHORTCUT".equals(action)){
+            String key=i.getStringExtra("shortcut");
+            if("camera".equals(key)||"clock".equals(key))root.post(()->{
+                if(resumed&&!getSystemService(KeyguardManager.class).isKeyguardLocked())open(key);
+            });
+        }
+    }
+    @Override protected void onNewIntent(Intent i){
+        super.onNewIntent(i);setIntent(i);controller.newIntent(i);handleReturn(i);
+    }
+    @Override protected void onSaveInstanceState(Bundle out){
+        out.putBoolean("waitingOverlay",waitingOverlay);super.onSaveInstanceState(out);
+    }
+    @Override protected void onStart(){super.onStart();wakeClock.start();}
+    @Override protected void onResume(){
+        super.onResume();resumed=true;openingExternal=false;externalBar.end();controller.resume();
+        if("face".equals(current))faceSettings();
+        if(waitingOverlay){
+            waitingOverlay=false;
+            boolean granted=externalBar.allowed();
+            sp.edit().putBoolean("externalBar",granted).apply();
+            notice(granted?"他のアプリでもバーを表示します":"「他のアプリの上に表示」が許可されていません");
+            settings();
+        }else if("settings".equals(current)&&flag("externalBar",false)&&!externalBar.allowed()){
+            sp.edit().putBoolean("externalBar",false).apply();settings();
+        }
+        Weather.start(home,sp);
+        devicePhotos.resume();
+        lastMinute=-1;handler.removeCallbacks(ticker);handler.post(ticker);
+    }
+    @Override protected void onPause(){
+        Weather.stop(home);devicePhotos.detach();wakeClock.pause();resumed=false;handler.removeCallbacks(ticker);if(playing())mp.pause();super.onPause();
+    }
+    @Override protected void onStop(){
+        wakeClock.stop();
+        if(openingExternal&&!isFinishing()&&!isChangingConfigurations())externalBar.begin();
+        openingExternal=false;super.onStop();
+    }
+    @Override protected void onDestroy(){
+        devicePhotos.detach();listing++;wakeClock.detach();externalBar.end();controller.detach();dismissPanel();
+        if(mp!=null)mp.release();mp=null;worker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy();
+    }
     @Override public void onConfigurationChanged(Configuration conf){
         super.onConfigurationChanged(conf);scale=getResources().getDisplayMetrics().density;home.clearBackground();bars();
         if(current.equals("drawer"))root.post(()->{if(current.equals("drawer"))drawer();});
@@ -209,22 +268,77 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         return art.get(file);
     }
-    String slot(int i){return get("slot"+i,defaults[i]);}
+    String slot(int i){return slots.get(i);}
     Drawable pinnedIcon(String id){return pinned.get(id);}
     void chooseSlot(int slot){parentPage="";select=slot;drawer();}
+    private void saveSlots(){
+        int previous=opt("slotCount",DOCK_END);
+        SharedPreferences.Editor write=sp.edit().putInt("slotCount",slots.size());
+        for(int i=0;i<slots.size();i++)write.putString("slot"+i,slot(i));
+        for(int i=slots.size();i<previous;i++)write.remove("slot"+i);
+        write.apply();
+        pinned.keySet().retainAll(slots.snapshot());
+    }
     void pin(String id){
-        if(select<0||select>=defaults.length)return;
-        int old=-1;
-        for(int i=0;i<defaults.length;i++)if(slot(i).equals(id))old=i;
-        if(old!=-1)put("slot"+old,slot(select));put("slot"+select,id);
+        int dest=select;
+        if(dest==ADD)dest=slots.add(id);
+        else if(dest>=0&&dest<slots.size())slots.place(dest,id);
+        else return;
+        saveSlots();
         if(id.startsWith("@")){
             put("label"+id,title(id));
-            try{pinned.put(id,getPackageManager().getActivityIcon(launchers.get(id)));}catch(Exception ignored){}
+            ComponentName target=launchers.get(id);
+            if(target!=null&&iconCache.get(target)!=null)
+                pinned.put(id,iconCache.get(target).newDrawable(getResources()));
+            if(!pinned.containsKey(id))scanApps();
         }
-        select=-1;showHome();
+        home.focusSlot(dest);showHome();
+    }
+    void removeSlot(int slot){
+        slots.remove(slot);saveSlots();showHome();
+        notice("ホームから外しました");
+    }
+    private String hiddenKey(String id){
+        int slash=id.indexOf('/');
+        return id.startsWith("@")&&slash>0?id.substring(0,slash):id;
+    }
+    boolean isHidden(String id){return hidden.contains(hiddenKey(id));}
+    void hideApp(String id){
+        String key=hiddenKey(id);
+        if(id.isEmpty())return;
+        put("label"+key,title(id));hidden.add(key);
+        for(int i=slots.size()-1;i>=0;i--)if(i<slots.size()&&isHidden(slot(i)))slots.remove(i);
+        recent.removeIf(this::isHidden);
+        sp.edit().putStringSet("hidden",new HashSet<>(hidden)).putString("recent",TextUtils.join(",",recent)).apply();
+        saveSlots();showHome();
+        notice("非表示にしました。設定から戻せます");
+    }
+    void restoreApp(String id){
+        hidden.remove(hiddenKey(id));
+        sp.edit().putStringSet("hidden",new HashSet<>(hidden)).apply();
+    }
+    void hiddenApps(){
+        parentPage="settings";screen("hidden","非表示のアプリ");
+        add(txt("「表示する」でアプリ一覧に戻します。端末の設定や他のランチャーには影響しません。",15,MID));
+        if(hidden.isEmpty())add(txt("非表示のアプリはありません。アイコンを長押しすると非表示にできます。",16,WHITE));
+        for(String id:new ArrayList<>(hidden)){
+            LinearLayout row=box(true);TextView name=txt(title(id),16,WHITE);
+            name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);
+            slotView(row,name,MATCH);row.addView(button("表示する",()->{restoreApp(id);hiddenApps();}),dp(112),MATCH);
+            add(row,dp(60));
+        }
+    }
+    void editSlot(int i){
+        if(slot(i).isEmpty()){chooseSlot(i);return;}
+        dismissPanel();
+        panel=new AlertDialog.Builder(this).setTitle(title(slot(i)))
+            .setItems(new String[]{"ほかのアプリと入れ替える",dock(i)?"ドックから外す":"ホームから外す","非表示にする"},
+                (dialog,n)->{if(n==0)chooseSlot(i);else if(n==1)removeSlot(i);else hideApp(slot(i));})
+            .setNegativeButton("キャンセル",null).show();
     }
     void scanApps(){
         if(worker.isShutdown())return;
+        Set<String> saved=slots.snapshot();
         worker.execute(()->{
             PackageManager pm=getPackageManager();Map<String,ComponentName> targets=new LinkedHashMap<>();
             Map<String,String> names=new HashMap<>();Map<String,Drawable> fav=new HashMap<>();
@@ -232,46 +346,71 @@ public class MainActivity extends Activity {
                 List<ResolveInfo> all=new ArrayList<>(pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0));
                 for(ResolveInfo r:all){
                     ActivityInfo ai=r.activityInfo;String key="@"+ai.packageName;
-                    if(!ai.exported||ai.packageName.equals(getPackageName())||targets.containsKey(key))continue;
+                    if(!ai.exported||ai.packageName.equals(getPackageName()))continue;
+                    if(targets.containsKey(key))key+="/"+ai.name;
+                    if(targets.containsKey(key))continue;
                     targets.put(key,new ComponentName(ai.packageName,ai.name));
                     names.put(key,r.loadLabel(pm).toString());
-                    for(int i=0;i<defaults.length;i++)if(key.equals(slot(i))){try{fav.put(key,r.loadIcon(pm));}catch(RuntimeException badIcon){}break;}
+                    if(saved.contains(key))try{fav.put(key,r.loadIcon(pm));}catch(RuntimeException badIcon){}
                 }
             }catch(RuntimeException error){return;}
             handler.post(()->{
                 if(isDestroyed())return;
                 boolean changed=!loaded||!names.equals(labels)||!targets.equals(launchers);
-                launchers.clear();launchers.putAll(targets);labels.clear();labels.putAll(names);pinned.putAll(fav);loaded=true;
+                launchers.clear();launchers.putAll(targets);labels.clear();labels.putAll(names);pinned.keySet().retainAll(targets.keySet());fav.keySet().retainAll(slots.snapshot());pinned.putAll(fav);loaded=true;
                 if(changed)iconCache.evictAll();
                 if(changed||!fav.isEmpty())home.invalidate();
                 if(!changed)return;
                 if("drawer".equals(current)&&filter!=null)filterDrawer();
+                else if("history".equals(current))history();
             });
         });
     }
-    void launch(Intent i){try{startActivity(i);}catch(Exception ex){notice("対応するアプリが見つかりません");}}
+    private void remember(String id){
+        if(isHidden(id))return;
+        recent.remove(id);recent.add(0,id);
+        while(recent.size()>20)recent.remove(recent.size()-1);
+        put("recent",TextUtils.join(",",recent));
+    }
+    void launch(Intent i){launch(i,null);}
+    void launch(Intent i,String id){
+        try{
+            if(id==null&&(Intent.ACTION_VIEW.equals(i.getAction())||MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA.equals(i.getAction()))){
+                ComponentName actual=i.resolveActivity(getPackageManager());
+                if(actual!=null&&launchers.containsKey("@"+actual.getPackageName()))id="@"+actual.getPackageName();
+            }
+            openingExternal=id!=null||Intent.ACTION_VIEW.equals(i.getAction())||MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA.equals(i.getAction());
+            startActivity(i);
+            if(id!=null)remember(id);
+        }catch(RuntimeException ex){
+            openingExternal=false;notice("対応するアプリが見つかりません");
+        }
+    }
     void open(String key){
         if(key.startsWith("@")){
+            if(isHidden(key))return;
             ComponentName n=launchers.get(key);
             if(n==null){
                 if(loaded)notice("アプリが見つかりません。長押しで入れ替えられます");
                 else notice("アプリ一覧を更新しています");
                 scanApps();return;
             }
-            launch(Intent.makeMainActivity(n).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));return;
+            launch(Intent.makeMainActivity(n).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),key);return;
         }
         switch(key){
             case "camera":launch(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA));return;
             case "next":play((track+1)%musicNames.size());return;
             case "prev":play((track+musicNames.size()-1)%musicNames.size());return;
             case "play":toggleAudio();return;
-            case "drawer":select=-1;drawer();return;
+            case "add":chooseSlot(ADD);return;
+            case "drawer":select=BROWSE;drawer();return;
             case "history":history();return;
             case "quick":quick();return;
+            case "weather":weatherSettings();return;
             case "about":about();return;
         }
         if("drawer".equals(current)||"history".equals(current))parentPage=current;
-        recent.remove(key);recent.add(0,key);if(recent.size()>10)recent.remove(10);put("recent",TextUtils.join(",",recent));
+        remember(key);
         switch(key){
             case "clock":clock();break;case "cal":calendar();break;case "notes":notes();break;case "todo":todo();break;
             case "calc":calculator();break;case "dot":drawing();break;case "web":search();break;
@@ -346,14 +485,23 @@ public class MainActivity extends Activity {
     }
     void appMenu(String id){
         dismissPanel();
-        boolean external=id.startsWith("@");
-        String[] items=external?new String[]{"ホームの配置を選ぶ","アプリ情報"}:new String[]{"ホームの配置を選ぶ"};
-        panel=new AlertDialog.Builder(this).setTitle(title(id)).setItems(items,(dialog,j)->{
-            if(j==1)launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+id.substring(1))));
-            else{
-                String[] positions=new String[defaults.length];
+        int old=slots.indexOf(id);
+        ArrayList<String> items=new ArrayList<>();
+        items.add(old<0?"ホームに追加":"ホームで表示");
+        items.add("場所を指定して入れ替える");
+        items.add("非表示にする");
+        if(id.startsWith("@"))items.add("アプリ情報");
+        panel=new AlertDialog.Builder(this).setTitle(title(id)).setItems(items.toArray(new String[0]),(dialog,j)->{
+            if(j==0){
+                if(old<0){select=ADD;pin(id);}else{home.focusSlot(old);showHome();}
+            }else if(j==2)hideApp(id);
+            else if(j==3){
+                launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+id.substring(1).split("/")[0])));
+            }else{
+                String[] positions=new String[slots.size()];
                 for(int k=0;k<positions.length;k++){
-                    positions[k]=(k<8?"ホーム "+(k+1):"ドック "+(k-7))+"    "+title(slot(k));
+                    String place=dock(k)?"ドック "+(k-DOCK_START+1):"ホーム "+(cellForSlot(k)+1);
+                    positions[k]=place+"    "+(slot(k).isEmpty()?"空き":title(slot(k)));
                 }
                 panel=new AlertDialog.Builder(this).setTitle("入れ替える場所").setItems(positions,(p,n)->{
                     select=n;pin(id);
@@ -376,7 +524,9 @@ public class MainActivity extends Activity {
     EditText filter;
     LinearLayout results;
     void drawer(){
-        screen("drawer",select>=8?"ドックに置くアプリ":select>=0?"ホームに置くアプリ":"アプリ一覧");
+        screen("drawer",select==ADD?"ホームに追加":dock(select)?"ドックに置くアプリ":select>=0?"ホームに置くアプリ":"アプリ一覧");
+        if(select==BROWSE)add(txt("アプリを長押しするとホームに追加できます。",14,MID));
+        if(select==ADD)add(txt("追加するアプリを選びます。ホームとドックにあるアプリは除いています。",14,MID));
         filter=input("アプリを検索","",true);add(filter);results=box(false);add(results);
         final EditText activeInput=filter;
         observe(filter,s->{if(filter==activeInput)filterDrawer();});filterDrawer();scanApps();
@@ -386,8 +536,8 @@ public class MainActivity extends Activity {
         listing++;results.removeAllViews();int cols=Math.max(3,Math.min(9,(Math.min(root.getWidth(),dp(1100))-dp(24))/dp(87)));
         for(int group=0;group<2;group++){
             List<String> list=new ArrayList<>();
-            if(group==0)list.addAll(Arrays.asList(defaults));else list.addAll(launchers.keySet());
-            list.removeIf(k->!(title(k)+k).toLowerCase(Locale.ROOT).contains(q));
+            if(group==0)list.addAll(Arrays.asList(DEFAULTS));else list.addAll(launchers.keySet());
+            list.removeIf(k->isHidden(k)||(select==ADD&&slots.indexOf(k)>=0)||!(title(k)+k).toLowerCase(Locale.ROOT).contains(q));
             if(group==1)list.sort((x,y)->title(x).compareToIgnoreCase(title(y)));
             if(list.isEmpty())continue;
             TextView h=txt(group==0?"HARUOMI OS":"ANDROID",13,MID);h.setTypeface(Typeface.MONOSPACE);
@@ -406,18 +556,41 @@ public class MainActivity extends Activity {
                 }
                 tile.addView(img,dp(55),dp(55));TextView t=txt(title(id),12,WHITE);
                 t.setSingleLine();t.setEllipsize(TextUtils.TruncateAt.END);t.setGravity(Gravity.CENTER);tile.addView(t,MATCH,WRAP);
-                if(select<0)tile.setOnLongClickListener(v->{tap();appMenu(id);return true;});
-                tile.setOnClickListener(v->{tap();if(select>=0)pin(id);else open(id);});slotView(line,tile,MATCH);
+                if(select==BROWSE)tile.setOnLongClickListener(v->{tap();appMenu(id);return true;});
+                tile.setOnClickListener(v->{tap();if(select!=BROWSE)pin(id);else open(id);});slotView(line,tile,MATCH);
             }
             if(line!=null)while(line.getChildCount()<cols)slotView(line,new View(this),MATCH);
         }
-        if(results.getChildCount()==0)results.addView(txt("一致するアプリがありません",15,MID));
+        if(results.getChildCount()==0&&loaded)results.addView(txt(select==ADD&&q.isEmpty()?"追加できるアプリはすべて配置済みです":"一致するアプリがありません",15,MID));
         if(!loaded)results.addView(txt("端末のアプリを読み込み中…",14,MID));
     }
     void history(){
-        screen("history");heading("HARUOMI OS");for(String k:recent)add(button(title(k),()->open(k)));
-        if(recent.isEmpty())add(txt("まだ履歴がありません",16,MID));
-        else add(button("履歴を消去",()->{recent.clear();put("recent","");history();}));
+        screen("history");
+        add(txt("HaruomiOS から開いたアプリを新しい順に表示します。",14,MID));
+        int shown=0;
+        for(String k:recent){
+            if(isHidden(k))continue;
+            boolean androidApp=k.startsWith("@");
+            if(androidApp&&!launchers.containsKey(k))continue;
+            LinearLayout line=box(true);line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setPadding(dp(12),0,dp(12),0);line.setBackground(shape(CARD,20));
+            ImageView image=androidApp?new AppImage(launchers.get(k)):new ImageView(this);
+            if(!androidApp){
+                if(k.equals("cal"))image.setImageResource(getResources().getIdentifier("calendar","drawable",getPackageName()));
+                else image.setImageBitmap(icon(k,true));
+                image.setPadding(dp(6),dp(6),dp(6),dp(6));
+            }
+            line.addView(image,dp(42),dp(42));
+            TextView label=txt(title(k),16,WHITE);label.setSingleLine();label.setEllipsize(TextUtils.TruncateAt.END);
+            label.setPadding(dp(14),0,dp(10),0);slotView(line,label,MATCH);
+            line.addView(txt(androidApp?"Android":"HaruomiOS",12,MID));
+            line.setOnClickListener(v->{tap();open(k);});
+            line.setOnLongClickListener(v->{tap();appMenu(k);return true;});
+            add(line,dp(66));shown++;
+        }
+        if(!loaded)add(txt("アプリを読み込み中…",15,MID));
+        else if(shown==0)add(txt("まだ履歴がありません",16,MID));
+        if(!recent.isEmpty())add(button("履歴を消去",()->{recent.clear();put("recent","");history();}));
     }
     void search(){
         screen("web");EditText field=input("検索ワードまたは URL","",true);add(field);
@@ -430,17 +603,9 @@ public class MainActivity extends Activity {
         field.setOnEditorActionListener((v,k,e)->{run.run();return true;});
     }
     void quick(){
-        screen("quick");heading((wifi?"WI-FI   •   ":"")+"BATTERY  "+percent());
-        add(row(action("インターネット",wifi?WHITE:CARD,()->launch(new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))),
-                button("Bluetooth",()->launch(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))));
-        add(row(action("ガラスアイコン",opt("icons",0)==1?WHITE:CARD,()->{num("icons",opt("icons",0)==1?0:1);showHome();}),
-                button("ロック画面",()->{showHome();controller.showLock();})));
-        heading("アプリ内の明るさ");float prev=getWindow().getAttributes().screenBrightness;
-        add(slider(prev<0?67:Math.round(prev*100),value->brightness(Math.max(8,value)/100f)));
-        add(row(button("明るさを戻す",()->{brightness(-1);quick();}),button("端末の音量",()->launch(new Intent(Settings.Panel.ACTION_VOLUME)))));
-        heading("MUSIC   /   "+songName());add(row(button("前の曲",()->open("prev")),action(playing()?"一時停止":"再生",WHITE,this::toggleAudio),button("次の曲",()->open("next"))));
-        add(slider(opt("volume",70),v->{num("volume",v);volume();}));
-        add(row(button("設定",this::settings),exitButton()));
+        if(!resumed||isFinishing()||isDestroyed())return;
+        dismissPanel();hideKeys();
+        panel=ControlPanel.show(this);
     }
     TextView exitButton(){
         return controller.keepHome()?button("標準ホームを変更",controller::homeSettings)
@@ -453,25 +618,106 @@ public class MainActivity extends Activity {
         });
     }
     void wallpaper(int n){num("wall",n);home.clearBackground();showHome();}
+    final Map<Integer,Bitmap> wallpaperThumbs=new ConcurrentHashMap<>();
+    void wallpaperChoices(boolean lock){
+        int selected=opt(lock?"clockWall":"wall",lock?-1:0);
+        LinearLayout line=null;
+        for(int i=0;i<Wallpapers.CHOICES.length;i++){
+            if(i%4==0){line=box(true);add(line,dp(94));}
+            int id=Wallpapers.CHOICES[i];
+            FrameLayout card=new FrameLayout(this);
+            GradientDrawable bg=shape(CARD,18);
+            if(selected==id)bg.setStroke(dp(2),WHITE);
+            card.setBackground(bg);card.setClipToOutline(true);
+            card.setPadding(dp(2),dp(2),dp(2),dp(2));
+            ImageView thumb=new ImageView(this);thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumb.setColorFilter(Wallpapers.filter(id));card.addView(thumb,MATCH,MATCH);
+            int thumbID=id<4?0:id;
+            Bitmap cached=wallpaperThumbs.get(thumbID);
+            if(cached!=null)thumb.setImageBitmap(cached);
+            else worker.execute(()->{
+                Bitmap b=wallpaperThumbs.get(thumbID);
+                if(b==null)b=Wallpapers.load(this,thumbID,"square.webp",8);
+                if(b==null)return;
+                wallpaperThumbs.put(thumbID,b);Bitmap image=b;
+                handler.post(()->{if(!isDestroyed()&&thumb.isAttachedToWindow())thumb.setImageBitmap(image);});
+            });
+            TextView label=txt((selected==id?"✓ ":"")+Wallpapers.NAMES[id],13,WHITE);
+            label.setSingleLine();label.setGravity(Gravity.CENTER);label.setBackgroundColor(0x99101216);
+            card.addView(label,new FrameLayout.LayoutParams(MATCH,dp(30),Gravity.BOTTOM));
+            card.setOnClickListener(v->{
+                tap();
+                if(lock){num("clockWall",id);faceSettings();}
+                else wallpaper(id);
+            });
+            slotView(line,card,MATCH);
+        }
+    }
+    void toggleExternalBar(){
+        if(externalBar.enabled()){
+            sp.edit().putBoolean("externalBar",false).apply();externalBar.end();settings();return;
+        }
+        if(externalBar.allowed()){
+            sp.edit().putBoolean("externalBar",true).apply();settings();return;
+        }
+        confirm("Android の「他のアプリの上に表示」で HaruomiOS を許可してください。外部アプリの上に小さな白いバーを出すために使います。",()->{
+            waitingOverlay=true;
+            try{
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName())));
+            }catch(RuntimeException unhandled){
+                try{startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));}
+                catch(RuntimeException denied){waitingOverlay=false;notice("端末の設定で「他のアプリの上に表示」を検索してください");}
+            }
+        });
+    }
+    TextView weatherLabel;
+    void weatherSettings(){
+        screen("weather","天気");
+        boolean enabled=Weather.enabled(sp);
+        add(action("ホームとロック画面の天気"+(enabled?"　ON":"　OFF"),enabled?WHITE:CARD,()->{
+            sp.edit().putBoolean("weather",!enabled).apply();Weather.refresh(sp,true);weatherSettings();
+        }));
+        if(enabled){
+            weatherLabel=txt(Weather.description(sp),20,WHITE);add(weatherLabel);
+            add(row(button("地域を変更",()->{
+                dismissPanel();
+                panel=new AlertDialog.Builder(this).setTitle("天気の地域")
+                    .setSingleChoiceItems(Forecast.CITIES,Weather.city(sp),(dialog,index)->{
+                        dialog.dismiss();num("weatherCity",index);Weather.refresh(sp,true);weatherSettings();
+                    }).show();
+            }),button("更新",()->{Weather.refresh(sp,true);weatherLabel.setText(Weather.description(sp));})));
+        }else weatherLabel=null;
+        add(txt("初期設定は名古屋です。GPS は使いません。表示中は選んだ都市の中心座標で約30分ごとに天気を取得します。通信できない時は前の気温に * を付け、3時間以上たつと --° に切り替えます。",15,MID));
+        add(txt("天気データは Open-Meteo 提供。気温は摂氏に丸め、天気コードをアイコンに変換しています。",15,MID));
+        add(row(button("Open-Meteo",()->launch(new Intent(Intent.ACTION_VIEW,Uri.parse("https://open-meteo.com/")))),
+                button("CC BY 4.0",()->launch(new Intent(Intent.ACTION_VIEW,Uri.parse("https://creativecommons.org/licenses/by/4.0/"))))));
+    }
     void settings(){
         screen("settings");heading("LAUNCHER");
         add(action(controller.active?"標準ホームを変更":"標準ホームにする",WHITE,controller::selectHome));
         if(!controller.active)add(button("ホームアプリの選択画面",controller::homeSettings));
         add(txt(controller.active?"HaruomiOS を使用中です。元に戻すには「標準ホームを変更」で元のランチャーを選びます。"
             :"Android の確認画面で HaruomiOS を選ぶと、ホームボタンでここに戻れます。",14,MID));
+        add(button("非表示のアプリ    "+hidden.size(),this::hiddenApps));
         add(button("ロック画面の設定",this::faceSettings));
+        add(button("天気   /   "+(Weather.enabled(sp)?Forecast.CITIES[Weather.city(sp)]:"OFF"),()->{
+            parentPage="settings";weatherSettings();
+        }));
+        add(button("コントロールセンター",this::quick));
+        add(button("クイック設定に追加",()->ControlTile.offer(this)));
+        add(txt("ホームか白いバーを下にスワイプすると開きます。アイコンを長押しすると機能名が出ます。他のアプリからは端末のクイック設定に追加した HaruomiOS からも開けます。",14,MID));
         add(pref("full","全画面表示",true));
         if(flag("full",true))add(pref("handle","下のジェスチャーバー",true));
-        if(handleEnabled())add(pref("highBar","バーの位置をさらに上げる",false));
-        add(txt(!flag("full",true)?"端末のナビゲーションバーを使用します。":flag("handle",true)?"白いバーをタップするか、バーに指を置いて上にスワイプします。ホームではアプリ一覧が開き、内蔵アプリからはホームに戻ります。画面の端から払うと端末のボタンが一時的に出ることがあります。":"内蔵アプリの右上にある家のボタンでホームに戻れます。",14,MID));
-        heading("WALLPAPER");
-        LinearLayout line=box(true);
-        for(int i=0;i<4;i++){
-            int n=i;String name=new String[]{"Orbit","Silver","Ice","Amber"}[i];
-            TextView v=action(name,new int[]{0xffd72f28,0xff57575b,0xff216ba6,0xffad5a14}[i],()->wallpaper(n));v.setTextSize(13);v.setPadding(2,2,2,2);
-            slotView(line,v,dp(68));
+        if(handleEnabled()){
+            boolean show=externalBar.enabled();
+            add(action("他のアプリでもバーを表示"+(show?"　ON":"　OFF"),show?WHITE:CARD,this::toggleExternalBar));
+            add(txt("HaruomiOS から開いたアプリで、タップまたは上に払うとホームへ。長押しで履歴、下に払うとコントロールセンターが開きます。横に払うとバーを一時的に隠せます。表示できない画面もあります。",14,MID));
+            add(pref("highBar","バーの位置をさらに上げる",false));
         }
-        add(line);add(button("自分の写真を使う",this::gallery));heading("LIQUID GLASS");
+        add(txt(!flag("full",true)?"端末のナビゲーションバーを使用します。":flag("handle",true)?"白いバーをタップするか、バーに指を置いて上にスワイプします。ホームではアプリ一覧が開き、内蔵アプリからはホームに戻ります。画面の端から払うと端末のボタンが一時的に出ることがあります。":"内蔵アプリの右上にある家のボタンでホームに戻れます。",14,MID));
+        heading("WALLPAPER");wallpaperChoices(false);
+        add(button("自分の写真を使う",this::gallery));heading("LIQUID GLASS");
+        LinearLayout line;
         TextView level=txt("ガラスの強さ    "+opt("glass",70)+"%",16,WHITE);add(level);
         add(slider(opt("glass",70),v->{num("glass",v);level.setText("ガラスの強さ    "+v+"%");}));
         line=box(true);
@@ -480,13 +726,36 @@ public class MainActivity extends Activity {
             v.setTextSize(14);v.setPadding(1,2,1,2);slotView(line,v,dp(50));
         }
         add(line);heading("HOME");add(pref("square","角丸のアイコン",false));add(pref("motion","アニメーション",true));add(pref("vibrate","タップの振動",true));
-        add(button("アプリの配置を戻す",()->confirm("ホームのアイコン配置を元に戻しますか？",()->{for(int i=0;i<defaults.length;i++)put("slot"+i,defaults[i]);showHome();})));
+        add(button("アプリの配置を戻す",()->confirm("ホームのアイコン配置を元に戻しますか？",()->{slots=new HomeSlots(Collections.emptyList());for(int i=0;i<slots.size();i++)if(isHidden(slot(i)))slots.remove(i);saveSlots();home.focusSlot(0);showHome();})));
         add(button("HaruomiOS について",this::about));add(button("Android の設定",()->launch(new Intent(Settings.ACTION_SETTINGS))));
+    }
+    private void notificationAccess(){
+        if(Build.VERSION.SDK_INT>=30)try{
+            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                    new ComponentName(this,LockNotifications.class).flattenToString()));
+            return;
+        }catch(RuntimeException ignored){}
+        launch(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
     }
     void faceSettings(){
         parentPage="settings";
         screen("face","ロック画面");
         add(action("ロック画面を開く",WHITE,controller::showLock));
+        boolean wake=flag("wakeClock",true);
+        add(action("消灯時に時計を準備する"+(wake?"　ON":"　OFF"),wake?WHITE:CARD,()->{
+            sp.edit().putBoolean("wakeClock",!wake).apply();faceSettings();
+        }));
+        boolean access=LockNotifications.allowed(this), alerts=access&&flag("lockAlerts",false);
+        add(action("ロック画面に通知"+(alerts?"　ON":"　OFF"),alerts?WHITE:CARD,()->{
+            if(alerts){sp.edit().putBoolean("lockAlerts",false).apply();faceSettings();return;}
+            confirm("Android の通知へのアクセスを許可すると通知の内容を読める権限が付与されます。HaruomiOS はロック画面用にアプリ名と件数だけを使い、通知本文の表示・保存・送信はしません。",()->{
+                sp.edit().putBoolean("lockAlerts",true).apply();
+                if(!LockNotifications.allowed(this))notificationAccess();else faceSettings();
+            });
+        }));
+        add(txt("通知はアプリごとにまとめます。非表示アプリの通知や本文は出しません。許可の取り消しは端末の「通知へのアクセス」から行えます。",14,MID));
+        if(access)add(button("通知へのアクセスを管理",this::notificationAccess));
         heading("STYLE");
         LinearLayout choices=box(true);
         String[] names={"Eclipse","Silver","Black"};
@@ -497,18 +766,21 @@ public class MainActivity extends Activity {
             choice.setPadding(0,0,0,0);slotView(choices,choice,dp(54));
         }
         add(choices);
+        add(txt("Eclipse と Silver は球体の秒針付き時計です。壁紙を変えても時計は残ります。",14,MID));
+        heading("WALLPAPER");wallpaperChoices(true);
+        add(button("背景を黒に戻す",()->{num("clockWall",-1);faceSettings();}));
         for(String key:new String[]{"dots","doubleLock","shortcuts"}){
             String title=key.equals("dots")?"ドット時計":key.equals("doubleLock")?"ホームの余白をダブルタップ":"時計とカメラのショートカット";
             boolean on=flag(key,true);
             add(action(title+(on?"　ON":"　OFF"),on?WHITE:CARD,()->{sp.edit().putBoolean(key,!on).apply();faceSettings();}));
         }
-        add(txt("この時計画面は手動で開きます。中央のボタンをタップするか、画面の中央から上にスワイプして戻ります。",15,MID));
-        add(txt("端末をロックするときは電源ボタンを使います。画面をつけたときのロックと本人確認は Android が管理します。",15,MID));
+        add(txt("消灯時に時計を準備すると、次の点灯時に HaruomiOS の時計を先に表示します。中央のボタンをタップするか、上にスワイプして戻ります。",15,MID));
+        add(txt("端末のロックと本人確認は Android が管理します。端末の制限により標準ロック画面が出る場合があります。",15,MID));
     }
     void about(){
-        screen("about");heading("HARUOMI OS    /    0.3.1");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
-        add(txt("ホームを上にスワイプするとアプリ一覧、下にスワイプするとクイック設定を開きます。",17,WHITE));
-        add(txt("ホームのアイコンを長押しして、入れ替えるアプリを選びます。赤いボタンからはすべてのアプリを開けます。",16,WHITE));
+        screen("about");heading("HARUOMI OS    /    0.4.0");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        add(txt("ホームを上にスワイプするとアプリ一覧、下にスワイプするとコントロールセンターを開きます。",17,WHITE));
+        add(txt("ホームの＋でアプリを追加します。左右にスワイプしてページを切り替え、アイコンを長押しして入れ替えや取り外しができます。",16,WHITE));
         add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));
         add(txt("ホームの余白を長押しすると設定、ダブルタップするとロック画面を開きます。",16,WHITE));
         add(button("HaruomiOS の設定",this::settings));
@@ -555,7 +827,7 @@ public class MainActivity extends Activity {
             elapsed.setText(duration(cur/1000)+"    /    "+duration(Math.max(0,len)/1000));
         }catch(IllegalStateException ignored){}
     }
-    void audioChanged(){home.invalidate();if("music".equals(current))music();else if("quick".equals(current))quick();}
+    void audioChanged(){home.invalidate();if("music".equals(current))music();}
     void toggleAudio(){
         if(mp==null){play(track);return;}if(!prepared)return;
         if(mp.isPlaying())mp.pause();else mp.start();audioChanged();
@@ -565,14 +837,14 @@ public class MainActivity extends Activity {
     }
     void play(int n){
         if(mp!=null)mp.release();
-        track=n;if(n<2)num("track",n);
+        track=n;if(n<SONGS.length)num("track",n);
         MediaPlayer m=mp=new MediaPlayer();prepared=false;
         try{
             m.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
             m.setOnErrorListener((player,what,extra)->{audioError(player);return true;});
             m.setOnCompletionListener(player->{if(mp==player&&resumed)play((track+1)%tracks.size());});
             m.setOnPreparedListener(player->{if(player!=mp)return;prepared=true;volume();if(resumed)player.start();audioChanged();});
-            if(n<2)try(AssetFileDescriptor f=getAssets().openFd(n==0?"orbit.mp3":"dusk.mp3")){m.setDataSource(f.getFileDescriptor(),f.getStartOffset(),f.getLength());}
+            if(n<SONGS.length)try(AssetFileDescriptor f=getAssets().openFd(SONGS[n].toLowerCase(Locale.ROOT)+".mp3")){m.setDataSource(f.getFileDescriptor(),f.getStartOffset(),f.getLength());}
             else m.setDataSource(this,tracks.get(n));
             m.prepareAsync();home.invalidate();
         }catch(Exception e){audioError(m);}
@@ -728,15 +1000,30 @@ public class MainActivity extends Activity {
             });
         }
     }
-    void saveImage(Bitmap b){
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(code,permissions,results);
+        if(code==DevicePhotos.REQUEST){
+            sp.edit().putBoolean("photoAsked",true).apply();
+            devicePhotos.permissionResult();
+        }
+    }
+    void saveImage(Bitmap b){saveImage(b,false);}
+    void saveImage(Bitmap b,boolean asWall){
         File file=new File(pictureDir(),System.currentTimeMillis()+".jpg");
         try(OutputStream out=new FileOutputStream(file)){
             if(!b.compress(Bitmap.CompressFormat.JPEG,94,out))throw new IOException();
-            handler.post(()->{if(isDestroyed())return;notice("写真に保存しました");if("gallery".equals(current))gallery();});
+            handler.post(()->{
+                if(isDestroyed())return;
+                if(asWall){put("photo",file.getName());wallpaper(4);}
+                else{notice("写真に保存しました");if("gallery".equals(current))gallery();}
+            });
         }catch(Exception e){file.delete();handler.post(()->notice("保存できませんでした"));}
     }
     void gallery(){
-        screen("gallery");add(row(action("＋ 写真を追加",WHITE,()->pick(false)),button("壁紙の色",this::settings)));
+        screen("gallery");
+        devicePhotos.section();
+        heading("HARUOMI OS");
+        add(row(action("＋ 写真を追加",WHITE,()->pick(false)),button("壁紙の設定",this::settings)));
         String[] pictures=pictureDir().list();if(pictures==null||pictures.length==0){
             add(txt("選んだ画像のコピーをアプリ内に保存します。写真をタップして壁紙にできます。",15,MID));return;
         }

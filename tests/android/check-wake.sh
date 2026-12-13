@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after HomeCheck on a disposable, unlocked emulator with the default screen lock.
+# Use an unlocked, disposable emulator with swipe-only keyguard and default launcher settings.
 set -euo pipefail
 case "$(adb get-serialno)" in
     emulator-*) ;;
@@ -8,44 +8,44 @@ esac
 test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
 adb shell -n '
 set -e
-component=jp.haruomi.space/.MainActivity
-top_activity() {
-    dumpsys activity activities | grep topResumedActivity | head -n 1
-}
-wait_home() {
+home=jp.haruomi.space/.MainActivity
+clock=jp.haruomi.space/.LockActivity
+wait_top() {
     n=0
-    while [ "$n" -lt 20 ]; do
-        top=$(top_activity)
+    while [ "$n" -lt 35 ]; do
+        top=$(dumpsys activity activities | grep topResumedActivity | head -n 1)
         case "$top" in
-            *"$component"*) echo "$top"; return 0 ;;
-            *jp.haruomi.space/.LockActivity*) echo "Unexpected clock after wake"; return 1 ;;
+            *"$1"*) echo "$top"; return 0 ;;
         esac
         n=$((n+1))
         sleep 1
     done
-    echo "Expected home, got $top"
+    echo "Expected $1, got $top"
     return 1
 }
-wake_display() {
-    input keyevent KEYCODE_WAKEUP
-    wm dismiss-keyguard
-}
-wake_display
-am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$component"
-wait_home
+input keyevent KEYCODE_WAKEUP
+wm dismiss-keyguard
+am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$home"
+wait_top "$home"
 sleep 5
-trap wake_display EXIT
+trap "input keyevent KEYCODE_WAKEUP" EXIT
 input keyevent KEYCODE_SLEEP
-sleep 3
-dumpsys power | grep -E "mWakefulness=(Asleep|Dozing)"
-wake_display
-trap - EXIT
-wait_home
 sleep 5
-wait_home
-if dumpsys activity activities | grep -F "jp.haruomi.space/.LockActivity"; then
-    echo "A clock activity remained on the stack"
+dumpsys power | grep -E "mWakefulness=(Asleep|Dozing)"
+input keyevent KEYCODE_WAKEUP
+trap - EXIT
+wait_top "$clock"
+sleep 4
+size=$(wm size | tail -n 1 | cut -d" " -f3)
+w=${size%x*}
+h=${size#*x}
+input swipe $((w/2)) $((h*3/4)) $((w/2)) $((h/4)) 350
+wait_top "$home"
+sleep 5
+wait_top "$home"
+if dumpsys activity activities | grep "Hist .*jp.haruomi.space/.LockActivity"; then
+    echo "Clock activity remained on the stack"
     exit 1
 fi
-echo "PASS: wake returned to the launcher without a second lock screen"
+echo "PASS: one clock, swipe returns home without a second clock"
 '

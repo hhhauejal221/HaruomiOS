@@ -87,13 +87,12 @@ final class LauncherController {
         active=ownsHome();
         if(was!=active){
             if("settings".equals(a.current))a.settings();
-            else if("quick".equals(a.current))a.quick();
             else if("about".equals(a.current))a.about();
             a.bars();
         }
         if(!watching&&apps!=null)try{apps.registerCallback(callback,a.handler);watching=true;}catch(RuntimeException ignored){}
     }
-    // Only called by explicit user actions. Waking or unlocking never starts a second screen.
+    // Manual preview. The independent screen-off path lives in WakeClock.
     void showLock(){
         if(!a.resumed||showingClock||a.isFinishing()||a.isDestroyed())return;
         showingClock=true;

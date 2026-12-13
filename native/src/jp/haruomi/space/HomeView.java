@@ -31,6 +31,20 @@ final class HomeView extends View {
 
     private float w,h,u;
     private int pressed=-1;
+    private int anchor;
+    private int capacity=8;
+    int page(){return Math.min(anchor/capacity,a.slots.pages(capacity)-1);}
+    void focusSlot(int slot){
+        if(!HomeSlots.dock(slot))anchor=Math.max(0,HomeSlots.cellForSlot(slot));
+        invalidate();
+    }
+    private void turn(int step){
+        int next=page()+step;
+        if(next<0||next>=a.slots.pages(capacity))return;
+        anchor=next*capacity;
+        a.tap();invalidate();
+        announceForAccessibility((next+1)+" ページ目");
+    }
 
     private static class Hit {
         RectF box;String id;int slot;
@@ -39,7 +53,7 @@ final class HomeView extends View {
     HomeView(MainActivity host){
         super(host);a=host;u=getResources().getDisplayMetrics().density;
         setBackgroundColor(BG);setClickable(true);setFocusable(true);
-        setContentDescription("HaruomiOS ホーム。上にスワイプでアプリ一覧、下にスワイプでクイック設定");
+        setContentDescription("HaruomiOS ホーム。＋でアプリ追加、左右にスワイプでページ移動、上にスワイプでアプリ一覧");
         try(BufferedReader in=new BufferedReader(new InputStreamReader(a.getAssets().open("glyphs.json")))){
             JSONObject o=new JSONObject(in.readLine());
             Iterator<String> keys=o.keys();
@@ -53,7 +67,8 @@ final class HomeView extends View {
             @Override public boolean onDown(android.view.MotionEvent e){pressed=find(e);invalidate();return true;}
             @Override public boolean onSingleTapUp(android.view.MotionEvent e){
 
-                int idx=find(e);if(idx>=0){Hit hit=hits.get(idx);a.tap();a.open(hit.id);}
+                int idx=find(e);if(idx>=0){Hit hit=hits.get(idx);a.tap();
+                    if(hit.id.isEmpty())a.chooseSlot(hit.slot);else a.open(hit.id);}
                 return true;
             }
             @Override public boolean onDoubleTap(MotionEvent e){
@@ -63,7 +78,7 @@ final class HomeView extends View {
             @Override public void onLongPress(android.view.MotionEvent e){
                 int i=find(e);
                 if(i<0){a.tap();a.open("settings");return;}
-                Hit hit=hits.get(i);if(hit.slot>=0){a.tap();a.chooseSlot(hit.slot);}
+                Hit hit=hits.get(i);if(hit.slot>=0){a.tap();a.editSlot(hit.slot);}
             }
         });
     }
@@ -73,9 +88,13 @@ final class HomeView extends View {
     @Override public boolean onTouchEvent(MotionEvent e){
         int kind=e.getActionMasked();
         if(kind==MotionEvent.ACTION_DOWN){startX=e.getX();startY=e.getY();}
-        float y=e.getY()-startY;
-        if(kind==MotionEvent.ACTION_CANCEL||kind==MotionEvent.ACTION_UP||Math.abs(y)>10*u){pressed=-1;invalidate();}
-        if(kind==MotionEvent.ACTION_UP&&Math.abs(y)>50*u&&Math.abs(y)>Math.abs(e.getX()-startX)){
+        float x=e.getX()-startX,y=e.getY()-startY;
+        if(kind==MotionEvent.ACTION_CANCEL||kind==MotionEvent.ACTION_UP||Math.max(Math.abs(x),Math.abs(y))>10*u){pressed=-1;invalidate();}
+        if(kind==MotionEvent.ACTION_UP&&Math.abs(x)>Math.min(50*u,w*.15f)&&Math.abs(x)>Math.abs(y)){
+            MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
+            gestures.onTouchEvent(cancel);cancel.recycle();turn(x<0?1:-1);return true;
+        }
+        if(kind==MotionEvent.ACTION_UP&&Math.abs(y)>50*u&&Math.abs(y)>Math.abs(x)){
             MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
             gestures.onTouchEvent(cancel);cancel.recycle();a.open(y>0?"quick":"drawer");return true;
         }
@@ -84,16 +103,16 @@ final class HomeView extends View {
     private int backgroundRequest;
     private boolean ready;
     boolean readyForInput(){return ready&&!hits.isEmpty();}
+    void weatherChanged(){
+        if(a.resumed&&"weather".equals(a.current)&&a.weatherLabel!=null)
+            a.weatherLabel.setText(Weather.description(a.sp));
+    }
     void clearBackground(){u=getResources().getDisplayMetrics().density;source="";backgroundRequest++;invalidate();}
     private void loadBackground(int request,String file,int mode,String photo,boolean sample){
         if(a.worker.isShutdown()||request!=backgroundRequest)return;
         a.worker.execute(()->{
             Bitmap decoded=mode==4?a.photoBitmap(photo,2600):null;
-            if(decoded==null)try(InputStream in=a.getAssets().open(file)){
-                BitmapFactory.Options opt=new BitmapFactory.Options();
-                if(sample)opt.inSampleSize=2;
-                decoded=BitmapFactory.decodeStream(in,null,opt);
-            }catch(Exception ignored){}
+            if(decoded==null)decoded=Wallpapers.load(a,mode,file,sample?2:1);
             final Bitmap wall=decoded;
             Bitmap small=null;
             if(wall!=null){
@@ -110,11 +129,7 @@ final class HomeView extends View {
                 if(a.isDestroyed()||request!=backgroundRequest)return;
                 bg=wall;soft=thumbnail;grade=null;sky=null;programs.clear();
                 if(bg!=null){
-                    ColorMatrix matrix=new ColorMatrix();
-                    if(mode==1)matrix.setSaturation(0);
-                    if(mode==2)matrix=new ColorMatrix(new float[]{0,0,1,0,0, .46f,.54f,0,0,0, .92f,.08f,0,0,0, 0,0,0,1,0});
-                    if(mode==3)matrix=new ColorMatrix(new float[]{1,0,0,0,0, .37f,.63f,0,0,0, 0,0,1,0,0, 0,0,0,1,0});
-                    if(mode>0&&mode<4)grade=new ColorMatrixColorFilter(matrix);
+                    grade=Wallpapers.filter(mode);
                     sky=new BitmapShader(soft,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP);
                     if(Build.VERSION.SDK_INT>=33)sky.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
                 }
@@ -143,6 +158,7 @@ final class HomeView extends View {
         sky.setLocalMatrix(map);
         p.setShader(new LinearGradient(0,0,0,h,new int[]{0x39000000,0,0x43000000},new float[]{0,.41f,1},Shader.TileMode.CLAMP));
         c.drawRect(0,0,w,h,p);p.setShader(null);
+        if(mode>=4)c.drawColor(0x3d000000);
     }
     private void rectPaint(int color){p.setShader(null);p.setColorFilter(null);p.setStyle(Paint.Style.FILL);p.setColor(color);}
     private void label(Canvas c,String text,float x,float baseline,float font,int color,boolean center,boolean bold){
@@ -212,6 +228,13 @@ final class HomeView extends View {
         int index=hits.size();float r=d*.5f;
         hits.add(new Hit(new RectF(x-cell*.49f,y-r-4*u,x+cell*.49f,y+r+(text?26*u:5*u)),id,slot));
         if(pressed==index)r*=.91f;
+        if(id.isEmpty()){
+            rectPaint(0x50000000);c.drawCircle(x,y,r*.78f,p);
+            rectPaint(0x8cffffff);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.2f*u);
+            c.drawCircle(x,y,r*.78f,p);
+            c.drawLine(x-r*.30f,y,x+r*.30f,y,p);c.drawLine(x,y-r*.30f,x,y+r*.30f,p);
+            return;
+        }
         boolean dark=" cal calc music settings web history ".contains(" "+id+" ");
         int variant=a.opt("icons",0);if(variant==2)dark=false;
         if(id.startsWith("@"))variant=0;
@@ -301,6 +324,13 @@ final class HomeView extends View {
         pic(c,"down",w-side-9*u,bar,16*u,true);
         if(a.wifi)pic(c,"radio",w-side-82*u,bar,17*u,true);
         hit("quick",w-side-115*u,0,side+115*u,bar*2.2f);
+        float addX=w/2;
+        rectPaint(0x6e101014);c.drawCircle(addX,bar,14*u,p);
+        rectPaint(0x88ffffff);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(u);
+        c.drawCircle(addX,bar,14*u,p);
+        rectPaint(WHITE);p.setStrokeWidth(1.9f*u);p.setStrokeCap(Paint.Cap.ROUND);
+        c.drawLine(addX-6*u,bar,addX+6*u,bar,p);c.drawLine(addX,bar-6*u,addX,bar+6*u,p);
+        hit("add",addX-24*u,0,48*u,bar+22*u);
         float left=w*(portrait?.055f:.075f),ts=portrait?Math.min(w*.428f,h*.50f):Math.min(w*.32f,h*.464f);
         float y0=Math.max(bar*2.25f,h*.117f);
         matrix(c,clock,left,y0,ts,false);
@@ -316,13 +346,37 @@ final class HomeView extends View {
         glass(c,new RectF((w-dw)/2,bottom-dh,(w+dw)/2,bottom),dh/2);
         float pitch=(dw-1.59f*dd)/4;
         for(int i=0;i<5;i++)item(c,dock[i]<0?"drawer":a.slot(dock[i]),dock[i],w/2+(i-2)*pitch,cy,dd,false,pitch);
-        int columns=portrait?4:8;float cell= Math.min(w*(portrait?.942f:.91f),portrait?580*u:1480*u)/columns;
-        float d=portrait?Math.min(Math.min(w*.15f,h*.081f),85*u):Math.min(Math.min(w*.072f,h*.095f),86*u);
-        float bottomRow=bottom-dh-(portrait?.046f:.058f)*h-d*.5f-Math.min(26*u,Math.max(17*u,h*.032f));
-        float rowGap=d+Math.min(27*u,h*.034f)+h*.032f;
-        for(int i=0;i<8;i++){
-            float x=w/2+(i%columns-(columns-1)*.5f)*cell;
-            item(c,a.slot(i),i,x,bottomRow-(portrait&&i<4?rowGap:0),d,true,cell);
+        float widgetEnd=y0+Math.max(ts*.319f+2*fs,h*.011f+pw*.409f)+8*u;
+        if(Weather.enabled(a.sp)){
+            float center=portrait?left+ts*.5f:(w+ts-pw)*.5f;
+            float width=portrait?ts:Math.max(w*.16f,w-2*left-ts-pw);
+            float font=Math.min(21*u,Math.min(fs*1.04f,width/8.5f));
+            float mid=portrait?widgetEnd+font*.68f:y0+ts*.14f;
+            Weather.draw(c,a.sp,center,mid,width,font);
+            float credit=Math.min(11*u,font*.66f);
+            label(c,"Open-Meteo",center,mid+font*.6f+credit,credit,0xccffffff,true,false);
+            hit("weather",center-width*.5f,mid-font,width,font*2.8f);
+            if(portrait)widgetEnd=mid+font*1.85f;
+        }
+        HomeGrid grid=new HomeGrid(portrait,u,w,h,widgetEnd,bottom-dh);
+        capacity=grid.capacity;
+        int count=a.slots.pages(capacity),page=page();
+        if(anchor>=a.slots.cells())anchor=page*capacity;
+        float cell=Math.min(w*(portrait?.942f:.91f),portrait?580*u:1480*u)/grid.columns;
+        int cells=Math.min(capacity,a.slots.cells()-page*capacity);
+        for(int i=0;i<cells&&grid.icon>0;i++){
+            int slot=HomeSlots.slotForCell(page*capacity+i);
+            float x=w/2+(i%grid.columns-(grid.columns-1)*.5f)*cell;
+            item(c,a.slot(slot),slot,x,grid.y(i),grid.icon,true,cell);
+        }
+        if(count>1){
+            int shown=Math.min(count,9);
+            int start=Math.max(0,Math.min(count-shown,page-shown/2));
+            for(int j=0;j<shown;j++){
+                float x=w/2+(j-(shown-1)*.5f)*12*u;
+                rectPaint(j+start==page?WHITE:0x73ffffff);
+                c.drawCircle(x,grid.markerY,(j+start==page?3.2f:2.1f)*u,p);
+            }
         }
     }
 }

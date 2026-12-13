@@ -1,6 +1,12 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="jp.haruomi.space" android:versionCode="5" android:versionName="0.3.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="jp.haruomi.space" android:versionCode="6" android:versionName="0.4.0">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN"/>
@@ -27,6 +33,19 @@
             </intent-filter>
         </activity>
         <activity android:name=".LockActivity" android:exported="false"
+            android:showWhenLocked="true" android:turnScreenOn="false" android:excludeFromRecents="true"
+            android:taskAffinity="jp.haruomi.space.clock"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
+        <activity android:name=".ControlActivity" android:exported="false"
+            android:theme="@style/HaruControls" android:excludeFromRecents="true" android:launchMode="singleTop"
+            android:taskAffinity="jp.haruomi.space.controls"/>
+        <service android:name=".ControlTile" android:exported="true" android:label="HaruomiOS"
+            android:icon="@drawable/cc_controls" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
+        <service android:name=".LockNotifications" android:exported="false" android:label="HaruomiOS"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+        </service>
     </application>
 </manifest>

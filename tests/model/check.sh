@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+src=native/src/jp/haruomi/space
+javac --release 8 -encoding UTF-8 -d "$temp" "$src/HomeSlots.java" "$src/HomeGrid.java" "$src/Forecast.java" "$src/NoticeCounts.java" tests/model/*.java
+java -cp "$temp" jp.haruomi.space.HomeModelCheck
+java -cp "$temp" jp.haruomi.space.WidgetCheck

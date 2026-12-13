@@ -14,7 +14,7 @@ final class GestureBar extends View {
     private final Runnable hold;
     GestureBar(MainActivity activity){
         super(activity);a=activity;slop=ViewConfiguration.get(a).getScaledTouchSlop();
-        setContentDescription("タップか上にスワイプでホームへ。ホームではアプリ一覧。長押しで内蔵アプリの履歴");
+        setContentDescription("タップか上にスワイプでホームへ。ホームではアプリ一覧。下にスワイプでコントロールセンター。長押しで最近使ったアプリ");
         setClickable(true);setFocusable(true);setLongClickable(true);
         setOnClickListener(v->navigate());
         setOnLongClickListener(v->{a.tap();a.parentPage="";a.open("history");return true;});
@@ -58,6 +58,7 @@ final class GestureBar extends View {
             case MotionEvent.ACTION_UP:
                 reset();setTranslationX(0);
                 if(held)break;
+                if(dy>a.dp(17)&&dy>Math.abs(dx)){a.tap();a.open("quick");break;}
                 if(-dy>a.dp(23)&&Math.abs(dy)>Math.abs(dx)){navigate();break;}
                 if(Math.abs(dx)>a.dp(40)&&Math.abs(dx)>Math.abs(dy)){
                     for(String k:new java.util.ArrayList<>(a.recent)){

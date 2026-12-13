@@ -47,6 +47,23 @@ public final class HomeCheck extends Instrumentation {
         if(swipe)emit(a.root,MotionEvent.ACTION_MOVE,x,y-a.dp(55),t,t+105);
         emit(a.root,MotionEvent.ACTION_UP,x,swipe?y-a.dp(120):y,t,t+210);
     }
+    void controlsFromBar(){
+        long t=SystemClock.uptimeMillis()-160;
+        float x=a.handle.getLeft()+a.handle.getWidth()/2f,y=a.handle.getTop()+a.handle.getHeight()/2f;
+        emit(a.root,0,x,y,t,t);emit(a.root,2,x,y+a.dp(14),t,t+80);emit(a.root,1,x,y+a.dp(26),t,t+160);
+    }
+    boolean labeledIcons(View root){
+        if(root instanceof TextView)return false;
+        if(root instanceof ImageButton){
+            ImageButton b=(ImageButton)root;
+            return b.getDrawable()!=null&&b.getContentDescription()!=null&&b.isLongClickable();
+        }
+        if(root instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)root;
+            for(int i=0;i<group.getChildCount();i++)if(!labeledIcons(group.getChildAt(i)))return false;
+        }
+        return true;
+    }
     boolean barReady(){
         return a.handle.isShown()&&a.handle.getHeight()==a.dp(48)&&!a.handle.isLayoutRequested()
             &&a.root.getHeight()-a.handle.getBottom()>=Math.max(a.dp(28),GestureBar.systemEdge(a.root.getRootWindowInsets()));
@@ -98,6 +115,15 @@ public final class HomeCheck extends Instrumentation {
             }
             until(()->barReady()&&a.handle.getTop()==baseTop,"Bar height restored");
             shot(a,"Home");
+            runOnMainSync(this::controlsFromBar);
+            until(()->a.panel!=null&&a.panel.isShowing()&&find(a.panel.getWindow().getDecorView(),ControlPanel.class)!=null,"Bar opens controls");
+            until(()->labeledIcons(find(a.panel.getWindow().getDecorView(),ControlPanel.class)),"Icon-only controls with hints");
+            runOnMainSync(a::dismissPanel);
+            until(()->a.resumed&&a.home.isShown()&&barReady(),"Return from controls");
+            runOnMainSync(()->a.open("weather"));
+            until(()->a.current.equals("weather")&&a.weatherLabel!=null,"Weather details");
+            runOnMainSync(a::showHome);
+            until(()->a.musicNames.size()>=6&&a.tracks.size()==a.musicNames.size(),"Built-in tracks");
             runOnMainSync(()->a.open("settings"));
             until(()->a.current.equals("settings")&&a.page.getWidth()>0,"Settings visible");
             shot(a,"Settings");
