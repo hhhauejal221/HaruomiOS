@@ -22,7 +22,7 @@ public final class LockActivity extends Activity {
         super.onCreate(state);
         automatic=getIntent().getBooleanExtra("wake",false);
         setShowWhenLocked(automatic);
-        visible=true;
+        visible=true;BarService.hideNow();
         android.content.SharedPreferences prefs=getSharedPreferences("haruomi",MODE_PRIVATE);
         full=prefs.getBoolean("full",true);
         face=new LockFace(this,prefs);
@@ -71,7 +71,7 @@ public final class LockActivity extends Activity {
         super.onStop();
     }
     @Override protected void onDestroy(){
-        visible=false;
+        visible=false;BarService.changed();
         if(face!=null)face.removeCallbacks(handBack);
         super.onDestroy();
     }

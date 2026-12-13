@@ -5,74 +5,90 @@ import android.content.*;
 import android.graphics.*;
 import android.hardware.display.DisplayManager;
 import android.os.*;
-import android.provider.Settings;
 import android.view.*;
 
-/** Only the small visible handle receives input. Keep this window separate from the activity's decor. */
+/** The compact bar and its on-demand control sheet belong to the foreground service. */
 final class ExternalBar {
     static final String HOME="jp.haruomi.space.RETURN_HOME", HISTORY="jp.haruomi.space.RECENT";
-    private final MainActivity a;
+    private final BarService service;
     private WindowManager wm;
-    private View view;
-    private boolean away;
-    ExternalBar(MainActivity host){a=host;}
-    boolean allowed(){return Settings.canDrawOverlays(a);}
-    boolean enabled(){return a.handleEnabled()&&a.flag("externalBar",false)&&allowed();}
-    boolean session(){return away&&enabled();}
-    boolean visible(){return view!=null&&view.isAttachedToWindow();}
-    void begin(){away=enabled();restore();}
-    void end(){away=false;hide();}
-    void hide(){
-        if(view!=null){
-            try{wm.removeViewImmediate(view);}catch(IllegalArgumentException ignored){}
-            view=null;wm=null;
-        }
+    private View view,panel;
+    private Context ui;
+    private static final int TYPE=WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+    ExternalBar(BarService host){service=host;}
+    boolean attached(){return (view!=null&&view.isAttachedToWindow())||(panel!=null&&panel.isAttachedToWindow());}
+    private int dp(float n){return Math.round(n*service.getResources().getDisplayMetrics().density);}
+    private void notice(String s){android.widget.Toast.makeText(service,s,android.widget.Toast.LENGTH_LONG).show();}
+    private void remove(View target){
+        if(target!=null&&wm!=null)try{wm.removeViewImmediate(target);}catch(RuntimeException ignored){}
     }
-    void restore(){
-        if(view!=null||!session()||a.isDestroyed()||a.isFinishing()||a.resumed||LockActivity.visible||ControlActivity.visible)return;
-        KeyguardManager kg=a.getSystemService(KeyguardManager.class);
-        PowerManager power=a.getSystemService(PowerManager.class);
-        if(kg==null||kg.isKeyguardLocked()||power==null||!power.isInteractive())return;
+    void hide(){
+        remove(panel);remove(view);panel=null;view=null;wm=null;ui=null;
+    }
+    private boolean available(){
+        KeyguardManager guard=service.getSystemService(KeyguardManager.class);
+        return guard!=null&&!guard.isKeyguardLocked()&&BarService.enabled(service)&&!LockActivity.visible;
+    }
+    void show(boolean preview){
+        if(panel!=null||view!=null&&view.isAttachedToWindow())return;
         try{
-            Context context=a.getApplicationContext();
-            int type=WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+            Context context=service;
             if(Build.VERSION.SDK_INT>=30){
-                Display display=context.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
-                if(display==null)return;
-                context=context.createDisplayContext(display).createWindowContext(type,null);
+                Display screen=service.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+                if(screen==null)return;
+                context=service.createDisplayContext(screen).createWindowContext(TYPE,null);
             }
             wm=context.getSystemService(WindowManager.class);
+            ui=new ContextThemeWrapper(context,android.R.style.Theme_Material_NoActionBar);
             int flags=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
-            WindowManager.LayoutParams p=new WindowManager.LayoutParams(a.dp(130),a.dp(30),type,flags,PixelFormat.TRANSLUCENT);
-            p.gravity=Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM;
-            p.setTitle("HaruomiOS - Home bar");
-            int lift=a.flag("highBar",false)?a.dp(24):0;
-            p.y=a.dp(36)+lift;
-            if(Build.VERSION.SDK_INT>=30){
-                p.setFitInsetsTypes(WindowInsets.Type.displayCutout());
-                int edge=GestureBar.systemEdge(wm.getCurrentWindowMetrics().getWindowInsets());
-                p.y=Math.max(a.dp(28),edge)+a.dp(9)+lift;
-            }
-            View line=new Handle(context);
-            wm.addView(line,p);
-            view=line;
+            WindowManager.LayoutParams p=new WindowManager.LayoutParams(dp(182),dp(46),TYPE,flags,PixelFormat.TRANSLUCENT);
+            p.gravity=Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM;p.setTitle("HaruomiOS - Home bar");
+            // Keep normal system insets, especially the HyperOS tablet taskbar.
+            p.y=dp(preview?100:16)+(service.getSharedPreferences("haruomi",0).getBoolean("highBar",false)?dp(24):0);
+            android.widget.LinearLayout line=new android.widget.LinearLayout(ui);
+            line.setGravity(Gravity.CENTER);
+            line.addView(new Handle(ui),dp(130),dp(38));
+            android.widget.ImageButton button=new android.widget.ImageButton(ui);
+            button.setImageResource(ControlPanel.icon(ui,"controls"));button.setColorFilter(0xffffffff);
+            button.setContentDescription("コントロールセンター");button.setPadding(dp(9),dp(9),dp(9),dp(9));
+            android.graphics.drawable.GradientDrawable face=new android.graphics.drawable.GradientDrawable();
+            face.setShape(android.graphics.drawable.GradientDrawable.OVAL);face.setColor(0xd9262629);face.setStroke(dp(1),0x90ffffff);
+            button.setBackground(face);button.setOnClickListener(v->controls());
+            android.widget.LinearLayout.LayoutParams slot=new android.widget.LinearLayout.LayoutParams(dp(44),dp(44));
+            slot.leftMargin=dp(6);line.addView(button,slot);
+            wm.addView(line,p);view=line;
         }catch(RuntimeException denied){
-            end();
-            a.notice("バーを表示できませんでした。HaruomiOS の設定から表示の許可を確認してください");
+            hide();notice("バーを表示できません。端末で「他のアプリの上に表示」を確認してください");
+        }
+    }
+    private void controls(){
+        if(!available()||wm==null||panel!=null)return;
+        try{
+            // Open directly in the service window. No background activity launch is needed.
+            ControlPanel sheet=new ControlPanel(ui,service::closePanel);
+            WindowManager.LayoutParams p=new WindowManager.LayoutParams(-1,-1,TYPE,0,PixelFormat.TRANSLUCENT);
+            p.setTitle("HaruomiOS - Controls");
+            wm.addView(sheet,p);panel=sheet;remove(view);view=null;
+        }catch(RuntimeException unavailable){
+            try{service.startActivity(ControlActivity.intent(service));}
+            catch(RuntimeException denied){notice("端末のクイック設定から HaruomiOS を開いてください");}
         }
     }
     private void go(String action){
-        KeyguardManager kg=a.getSystemService(KeyguardManager.class);
-        if(!session()||kg==null||kg.isKeyguardLocked()){hide();return;}
+        if(!available()){hide();return;}
         try{
-            a.startActivity(new Intent(a,MainActivity.class).setAction(action)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP));
-            // onResume removes the bar only after the system actually returns to Home.
-        }catch(RuntimeException ex){a.notice("端末のホーム操作で戻ってください");}
+            Intent i=new Intent(service,MainActivity.class).setAction(action)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if(PageMotion.enabled(service)){
+                int enter=service.getResources().getIdentifier("home_in","anim",service.getPackageName());
+                int exit=service.getResources().getIdentifier("app_out","anim",service.getPackageName());
+                service.startActivity(i,android.app.ActivityOptions.makeCustomAnimation(service,enter,exit).toBundle());
+            }else service.startActivity(i);
+        }catch(RuntimeException ex){notice("端末のホーム操作で戻ってください");}
     }
     private final class Handle extends View {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        final int slop=ViewConfiguration.get(a).getScaledTouchSlop();
+        final int slop=ViewConfiguration.get(getContext()).getScaledTouchSlop();
         float startX,startY;
         boolean held;
         final Runnable hold=()->{held=true;performLongClick();};
@@ -83,7 +99,7 @@ final class ExternalBar {
             setOnLongClickListener(v->{go(HISTORY);return true;});
         }
         @Override protected void onDraw(Canvas c){
-            float x=getWidth()*.5f,y=getHeight()*.5f,r=a.dp(2),d=a.dp(53);
+            float x=getWidth()*.5f,y=getHeight()*.5f,r=dp(2),d=dp(53);
             paint.setColor(0x85000000);
             c.drawRoundRect(0,0,getWidth(),getHeight(),y,y,paint);
             paint.setColor(0xfaffffff);
@@ -103,15 +119,11 @@ final class ExternalBar {
                 case MotionEvent.ACTION_UP:
                     removeCallbacks(hold);
                     if(held)break;
-                    if(dy>a.dp(17)&&dy>Math.abs(dx)){
-                        KeyguardManager guard=a.getSystemService(KeyguardManager.class);
-                        if(session()&&guard!=null&&!guard.isKeyguardLocked())try{
-                            a.startActivity(ControlActivity.intent(a));
-                        }catch(RuntimeException denied){a.notice("端末のクイック設定から開いてください");}
-                        return true;
+                    if(dy>dp(17)&&dy>Math.abs(dx)){
+                        controls();return true;
                     }
-                    if(Math.abs(dx)>a.dp(36)&&Math.abs(dx)>Math.abs(dy)){end();return true;}
-                    if((-dy>a.dp(20)&&-dy>Math.abs(dx))||Math.hypot(dx,dy)<slop*2)performClick();
+                    if(Math.abs(dx)>dp(36)&&Math.abs(dx)>Math.abs(dy)){service.mute();return true;}
+                    if((-dy>dp(20)&&-dy>Math.abs(dx))||Math.hypot(dx,dy)<slop*2)performClick();
                     break;
             }
             return true;

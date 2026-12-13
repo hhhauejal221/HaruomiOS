@@ -8,17 +8,6 @@ import android.os.*;
 final class WakeClock extends BroadcastReceiver {
     private final MainActivity a;
     private boolean visible,consumed,registered;
-    private final Application.ActivityLifecycleCallbacks lifecycle=new Application.ActivityLifecycleCallbacks(){
-        public void onActivityCreated(Activity act,Bundle b){}
-        public void onActivityStarted(Activity act){if(act instanceof ControlActivity)a.externalBar.hide();}
-        public void onActivityResumed(Activity act){}
-        public void onActivityPaused(Activity act){}
-        public void onActivityStopped(Activity act){}
-        public void onActivitySaveInstanceState(Activity act,Bundle b){}
-        public void onActivityDestroyed(Activity act){
-            if(act instanceof LockActivity||act instanceof ControlActivity)a.handler.post(a.externalBar::restore);
-        }
-    };
     WakeClock(MainActivity owner){
         a=owner;
         IntentFilter filter=new IntentFilter(Intent.ACTION_SCREEN_OFF);
@@ -27,7 +16,6 @@ final class WakeClock extends BroadcastReceiver {
         if(Build.VERSION.SDK_INT>=33)a.registerReceiver(this,filter,Context.RECEIVER_NOT_EXPORTED);
         else a.registerReceiver(this,filter);
         registered=true;
-        a.getApplication().registerActivityLifecycleCallbacks(lifecycle);
     }
     void start(){visible=true;}
     void pause(){
@@ -38,14 +26,13 @@ final class WakeClock extends BroadcastReceiver {
     void detach(){
         if(registered)a.unregisterReceiver(this);
         registered=false;
-        a.getApplication().unregisterActivityLifecycleCallbacks(lifecycle);
     }
     private void sleep(){
-        a.externalBar.hide();
+        BarService.hideNow();
         if(consumed)return;
         consumed=true;
         if(!a.flag("wakeClock",true)||LockActivity.visible||a.isDestroyed()||a.isFinishing())return;
-        if(!visible&&!a.externalBar.session())return;
+        if(!visible&&!BarService.session())return;
         if(a.waitingOverlay)return;
         try{
             // The isolated task returns to the prior app. It cannot expose any launcher content.
@@ -59,7 +46,7 @@ final class WakeClock extends BroadcastReceiver {
         if(Intent.ACTION_SCREEN_OFF.equals(action))sleep();
         else if(Intent.ACTION_SCREEN_ON.equals(action)||Intent.ACTION_USER_PRESENT.equals(action)){
             consumed=false;
-            a.externalBar.restore();
+            BarService.changed();
         }
     }
 }

@@ -82,6 +82,10 @@ final class HomeView extends View {
             }
         });
     }
+    PointF anchorFor(String key){
+        for(Hit hit:hits)if(hit.slot>=0&&key.equals(hit.id))return new PointF(hit.box.centerX(),hit.box.centerY());
+        return new PointF(getWidth()*.5f,getHeight()*.83f);
+    }
     private int find(MotionEvent e){for(int i=hits.size()-1;i>=0;i--)if(hits.get(i).box.contains(e.getX(),e.getY()))return i;return -1;}
 
     float startX,startY;

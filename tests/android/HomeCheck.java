@@ -14,10 +14,12 @@ import java.util.function.BooleanSupplier;
 /** Runs in a separate SDK instrumentation APK, never packaged with the launcher. */
 public final class HomeCheck extends Instrumentation {
     MainActivity a;
-    private boolean screenshots;
+    private boolean screenshots,overlayOnly,featuresOnly;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         screenshots=b!=null&&Boolean.parseBoolean(b.getString("screenshots"));
+        overlayOnly=b!=null&&"true".equals(b.getString("overlay"));
+        featuresOnly=b!=null&&"true".equals(b.getString("features"));
         start();
     }
     void progress(String note){Bundle b=new Bundle();b.putString("step",note);sendStatus(1,b);}
@@ -97,12 +99,76 @@ public final class HomeCheck extends Instrumentation {
             }catch(IOException|SecurityException e){progress(name+" screenshot skipped: "+e);}
         }else progress("PixelCopy skipped "+result.get());
     }
+    private static Object field(Class<?> type,Object target,String name){
+        try{
+            java.lang.reflect.Field f=type.getDeclaredField(name);f.setAccessible(true);return f.get(target);
+        }catch(ReflectiveOperationException ex){throw new AssertionError(ex);}
+    }
+    private View overlay(String name){
+        Object service=field(BarService.class,null,"active");
+        if(service==null)return null;
+        Object bar=field(BarService.class,service,"overlay");
+        return (View)field(ExternalBar.class,bar,name);
+    }
+    private void checkFeatures(){
+        runOnMainSync(()->a.open("web"));
+        until(()->"web".equals(a.current)&&find(a.page,EditText.class)!=null&&barReady(),"Browser address and navigation bar");
+        runOnMainSync(()->findButton(a.page,"タブ一覧  1 件").performLongClick());
+        until(()->findButton(a.page,"タブ一覧  2 件")!=null,"New tab");
+        runOnMainSync(()->findButton(a.page,"ホームに戻る").performClick());
+        until(()->a.home.isShown()&&a.page==null&&field(PageMotion.class,a.motion,"outgoing")==null,"Closing animation removed page");
+        runOnMainSync(()->a.open("web"));
+        until(()->findButton(a.page,"タブ一覧  2 件")!=null,"Browser keeps tabs on return");
+        runOnMainSync(()->{a.showHome();a.open("gallery");});
+        until(()->"gallery".equals(a.current)&&a.body!=null&&field(PageMotion.class,a.motion,"outgoing")==null,"Fast navigation to photos");
+        runOnMainSync(()->a.cloudPhotos.settings());
+        until(()->"photoLink".equals(a.current)&&a.body.getChildCount()>4,"Photo linking options");
+        runOnMainSync(()->{a.showHome();a.open("calc");a.showHome();});
+        until(()->a.home.isShown()&&field(PageMotion.class,a.motion,"outgoing")==null&&barReady(),"Fast app switch back home");
+    }
+    private void checkOverlay(){
+        if(!BarService.allowed(a))throw new AssertionError("Grant overlay access to the test launcher on a disposable emulator first");
+        boolean original=a.flag("externalBar",false);
+        try{
+            runOnMainSync(()->{
+                a.sp.edit().putBoolean("externalBar",true).apply();
+                BarService.enable(a,true);
+            });
+            until(()->BarService.attached()&&overlay("view")!=null,"Service can attach real preview window");
+            runOnMainSync(()->{
+                Intent app=a.getPackageManager().getLaunchIntentForPackage("com.android.deskclock");
+                if(app==null)app=new Intent(android.provider.Settings.ACTION_SETTINGS);
+                a.launch(app.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            });
+            until(()->!a.resumed&&BarService.session()&&overlay("view")!=null&&overlay("view").isAttachedToWindow(),
+                "Launcher paused and service attached on another task");
+            runOnMainSync(()->find(overlay("view"),ImageButton.class).performClick());
+            until(()->!a.resumed&&overlay("panel") instanceof ControlPanel&&overlay("panel").isAttachedToWindow()
+                &&labeledIcons(overlay("panel")),"Service controls without background activity start");
+            runOnMainSync(()->findButton(overlay("panel"),"閉じる").performClick());
+            until(()->overlay("panel")==null&&overlay("view")!=null&&overlay("view").isAttachedToWindow(),"Overlay bar restored");
+            runOnMainSync(()->((ViewGroup)overlay("view")).getChildAt(0).performClick());
+            until(()->a.resumed&&!BarService.attached(),"Bar reopens launcher and removes overlay");
+        }finally{
+            runOnMainSync(()->{if(!original)BarService.disable(a);});
+        }
+    }
+    private View findButton(View v,String label){
+        if(label.equals(v.getContentDescription()))return v;
+        if(v instanceof ViewGroup){
+            ViewGroup g=(ViewGroup)v;
+            for(int i=0;i<g.getChildCount();i++){View b=findButton(g.getChildAt(i),label);if(b!=null)return b;}
+        }
+        return null;
+    }
     @Override public void onStart(){
         Bundle report=new Bundle();
         try{
             Intent i=Intent.makeMainActivity(new ComponentName(getTargetContext(),MainActivity.class));
             a=(MainActivity)startActivitySync(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             until(()->a.resumed&&a.loaded&&a.home.readyForInput(),"Home and Android apps loaded");
+            if(featuresOnly){checkFeatures();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
+            if(overlayOnly){checkOverlay();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             until(this::barReady,"Bottom bar above system gestures");
             progress("Bar center at "+(a.handle.getLeft()+a.handle.getWidth()/2)+", "+(a.handle.getTop()+a.handle.getHeight()/2));
             int baseTop=a.handle.getTop();

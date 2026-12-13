@@ -15,9 +15,9 @@ public final class ControlActivity extends Activity {
         super.onCreate(state);
         setContentView(new ControlPanel(this,this::finish));
     }
-    @Override protected void onStart(){super.onStart();visible=true;}
+    @Override protected void onStart(){super.onStart();visible=true;BarService.hideNow();}
     @Override protected void onStop(){
-        visible=false;
+        visible=false;BarService.changed();
         if(!isChangingConfigurations()&&!isFinishing())finish();
         super.onStop();
     }

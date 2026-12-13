@@ -15,7 +15,7 @@ import java.util.function.IntConsumer;
 
 /** Shared icon-only sheet. Controls retain spoken labels and a long-press hint. */
 final class ControlPanel extends FrameLayout {
-    private final Activity host;
+    private final Context host;
     private final MainActivity home;
     private final Runnable close;
     private final AudioManager audio;
@@ -39,7 +39,7 @@ final class ControlPanel extends FrameLayout {
         w.setLayout(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT);
         return d;
     }
-    ControlPanel(Activity activity,Runnable dismiss){
+    ControlPanel(Context activity,Runnable dismiss){
         super(activity);host=activity;close=dismiss;
         home=activity instanceof MainActivity?(MainActivity)activity:null;
         audio=host.getSystemService(AudioManager.class);
@@ -88,7 +88,12 @@ final class ControlPanel extends FrameLayout {
         key(row,"prev","前の曲",grey,()->media("prev",KeyEvent.KEYCODE_MEDIA_PREVIOUS));
         play=key(row,home==null?"toggle":"play","再生／一時停止",red,()->media("play",KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
         key(row,"next","次の曲",grey,()->media("next",KeyEvent.KEYCODE_MEDIA_NEXT));
-        key(row,"plus","クイック設定に追加",grey,()->{close.run();ControlTile.offer(host);});
+        if(host instanceof Activity)key(row,"plus","クイック設定に追加",grey,()->{close.run();ControlTile.offer((Activity)host);});
+        else key(row,"home","ホームへ",grey,()->{
+            try{host.startActivity(new Intent(host,MainActivity.class).setAction(ExternalBar.HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP));close.run();}
+            catch(RuntimeException denied){hint("端末のホーム操作を使ってください");}
+        });
         if(audio!=null){
             row=line(58);
             key(row,"sound","メディア音量",grey,()->go(Settings.Panel.ACTION_VOLUME));
@@ -102,7 +107,7 @@ final class ControlPanel extends FrameLayout {
         if(home!=null){
             row=line(58);
             key(row,"sun","HaruomiOS の明るさ",grey,()->go(Settings.ACTION_DISPLAY_SETTINGS));
-            float current=host.getWindow().getAttributes().screenBrightness;
+            float current=home.getWindow().getAttributes().screenBrightness;
             int base=Settings.System.getInt(host.getContentResolver(),Settings.System.SCREEN_BRIGHTNESS,170);
             SeekBar light=slider(row,"HaruomiOS の明るさ",100,current<0?base*100/255:Math.round(current*100),
                 n->setLight(Math.max(8,n)/100f));
@@ -123,8 +128,19 @@ final class ControlPanel extends FrameLayout {
             lp.screenBrightness=amount;window.setAttributes(lp);
         }
     }
+    @Override public boolean dispatchKeyEvent(KeyEvent e){
+        if(e.getKeyCode()==KeyEvent.KEYCODE_BACK){
+            if(e.getAction()==KeyEvent.ACTION_UP&&!e.isCanceled())close.run();
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
     private void go(String action){
-        try{host.startActivity(new Intent(action));close.run();}
+        try{
+            Intent i=new Intent(action);
+            if(!(host instanceof Activity))i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            host.startActivity(i);close.run();
+        }
         catch(RuntimeException unavailable){hint("この端末では開けません");}
     }
     private void media(String action,int code){
