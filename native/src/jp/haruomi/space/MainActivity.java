@@ -93,8 +93,11 @@ public class MainActivity extends Activity {
         return media.active()?media.app+" と連携中":"許可済み。音楽アプリで再生してください";
     }
     void islandSpace(boolean visible){
-        home.reserveIsland(visible);
-        if(page!=null)reserve(page,visible?dp(56):0);
+        int top=Math.max(0,Math.round(island.getY())-root.getPaddingTop());
+        int inset=visible&&top<dp(50)?top+dp(52):0;
+        boolean centered=top<=dp(6)&&Math.abs(island.getTranslationX())<=dp(5);
+        home.reserveIsland(inset,centered);
+        if(page!=null)reserve(page,inset);
     }
     private void reserve(View v,int inset){
         FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)v.getLayoutParams();
@@ -132,7 +135,7 @@ public class MainActivity extends Activity {
             if(current.equals("music"))updateAudio();
             island.update();
             int min=Calendar.getInstance().get(Calendar.MINUTE);
-            if(min!=lastMinute){lastMinute=min;refreshStatus();Weather.refresh(sp,false);home.invalidate();}
+            if(min!=lastMinute){lastMinute=min;refreshStatus();Weather.refresh(sp,false);home.widgets.refresh();home.invalidate();}
             handler.postDelayed(this,tab==1&&current.equals("clock")&&swStart!=0?90:500);
         }
     };
@@ -152,6 +155,7 @@ public class MainActivity extends Activity {
         root=new FrameLayout(this);root.setBackgroundColor(BG);
         motion=new PageMotion(this);
         home=new HomeView(this);root.addView(home,new FrameLayout.LayoutParams(MATCH,MATCH));
+        home.widgets.androidHost.restore(s);
         handle=new GestureBar(this);root.addView(handle,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.BOTTOM|Gravity.LEFT));
         media=new MusicSessions(this,()->{
             if(media.playing&&playing())mp.pause();
@@ -206,12 +210,12 @@ public class MainActivity extends Activity {
         int left=area.left(GestureBar.savedX(sp,wide));
         if(p.bottomMargin!=edge||p.leftMargin!=left||p.width!=area.handleWidth||p.height!=area.handleHeight){
             p.width=area.handleWidth;p.height=area.handleHeight;p.leftMargin=left;p.bottomMargin=edge;
-            handle.setLayoutParams(p);
+            handle.setLayoutParams(p);home.requestLayout();
             home.invalidate();
         }
         int wanted=handleEnabled()?View.VISIBLE:View.GONE;
         if(handle.getVisibility()!=wanted){
-            handle.setVisibility(wanted);
+            handle.setVisibility(wanted);home.requestLayout();
             home.invalidate();
         }
         if(island!=null)island.update();
@@ -267,11 +271,11 @@ public class MainActivity extends Activity {
         super.onNewIntent(i);setIntent(i);controller.newIntent(i);handleReturn(i);
     }
     @Override protected void onSaveInstanceState(Bundle out){
-        out.putBoolean("waitingOverlay",waitingOverlay);super.onSaveInstanceState(out);
+        home.widgets.androidHost.save(out);out.putBoolean("waitingOverlay",waitingOverlay);super.onSaveInstanceState(out);
     }
-    @Override protected void onStart(){super.onStart();wakeClock.start();}
+    @Override protected void onStart(){super.onStart();home.widgets.androidHost.start();wakeClock.start();}
     @Override protected void onResume(){
-        super.onResume();resumed=true;quietHandoff=false;controller.resume();
+        super.onResume();resumed=true;quietHandoff=false;controller.resume();home.syncGlass();
         refreshIsland();
         notifications.resume();
         if(waitingOverlay){
@@ -301,7 +305,7 @@ public class MainActivity extends Activity {
         catch(RuntimeException failed){quietHandoff=false;throw failed;}
     }
     @Override protected void onPause(){
-        motion.cancelReturn();notifications.pause();home.stopPaging();resumed=false;media.stop();island.collapse();island.update();
+        motion.cancelReturn();notifications.pause();home.stopPaging();resumed=false;home.syncGlass();media.stop();island.collapse();island.update();
         BarService.leave(quietHandoff||waitingOverlay||isChangingConfigurations());
         browser.pause();Weather.stop(home);devicePhotos.detach();wakeClock.pause();handler.removeCallbacks(ticker);if(playing())mp.pause();super.onPause();
     }
@@ -310,7 +314,7 @@ public class MainActivity extends Activity {
         // the clock, activity results and display-off transitions.
         if(!quietHandoff&&!waitingOverlay&&!isChangingConfigurations()&&!LockActivity.visible
                 &&current.isEmpty()&&getSystemService(PowerManager.class).isInteractive())appReturn=true;
-        wakeClock.stop();
+        home.widgets.androidHost.stop();wakeClock.stop();
         super.onStop();
     }
     @Override protected void onDestroy(){
@@ -351,7 +355,7 @@ public class MainActivity extends Activity {
             final int nextLevel=level;final boolean nextWifi=connected;
             handler.post(()->{
                 if(isDestroyed()||(battery==nextLevel&&wifi==nextWifi))return;
-                battery=nextLevel;wifi=nextWifi;home.invalidate();
+                battery=nextLevel;wifi=nextWifi;home.widgets.refresh();home.invalidate();
             });
         });
     }
@@ -409,12 +413,12 @@ public class MainActivity extends Activity {
         for(int i=slots.size()-1;i>=0;i--)if(i<slots.size()&&isHidden(slot(i)))slots.remove(i);
         recent.removeIf(this::isHidden);
         sp.edit().putStringSet("hidden",new HashSet<>(hidden)).putString("recent",TextUtils.join(",",recent)).apply();
-        refreshIsland();saveSlots();showHome();
+        home.widgets.privacyChanged();refreshIsland();saveSlots();showHome();
         notice("非表示にしました。設定から戻せます");
     }
     void restoreApp(String id){
         hidden.remove(hiddenKey(id));
-        sp.edit().putStringSet("hidden",new HashSet<>(hidden)).apply();refreshIsland();
+        sp.edit().putStringSet("hidden",new HashSet<>(hidden)).apply();home.widgets.privacyChanged();refreshIsland();
     }
     void hiddenApps(){
         parentPage="settings";screen("hidden","非表示のアプリ");
@@ -528,7 +532,7 @@ public class MainActivity extends Activity {
         closeBarEditor();
         String source=current;settingsSection=null;island.collapse();
         leaveList();hideKeys();parentPage="";current="";select=-1;
-        home.setVisibility(View.VISIBLE);home.invalidate();
+        home.setVisibility(View.VISIBLE);home.widgets.refresh();home.invalidate();
         if(page!=null){motion.close(page,source);page=null;body=null;scroll=null;}
         bars();
     }
@@ -639,6 +643,7 @@ public class MainActivity extends Activity {
     void drawer(){
         screen("drawer",select==ADD?"ホームに追加":dock(select)?"ドックに置くアプリ":select>=0?"ホームに置くアプリ":"アプリ一覧");
         if(select==BROWSE)add(txt("アプリを長押しするとホームに追加できます。",14,MID));
+        if(select==ADD)add(action("＋  ウィジェットを追加・管理",WHITE,home.widgets::manage));
         if(select==ADD)add(txt("追加するアプリを選びます。ホームとドックにあるアプリは除いています。",14,MID));
         filter=input("アプリを検索","",true);add(filter);results=box(false);add(results);
         final EditText activeInput=filter;
@@ -818,7 +823,7 @@ public class MainActivity extends Activity {
         parentPage="";settings();settingsPanel.show(SettingsIndex.Section.LOCK);
     }
     void about(){
-        screen("about");heading("HARUOMI OS    /    0.5.5");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        screen("about");heading("HARUOMI OS    /    0.5.6");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
         add(txt("ホームを上にスワイプするとアプリ一覧。左上から下にスワイプすると通知、右上からはコントロールセンターを開きます。",17,WHITE));
         add(txt("ホームの＋でアプリを追加します。1ページに8個まで置けて、ドックの4個は別枠です。左右にスワイプしてページを切り替え、アイコンを長押しして入れ替えや取り外しができます。",16,WHITE));
         add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));
@@ -1022,6 +1027,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(home.widgets.androidHost.result(request,result))return;
         if(request==LauncherController.HOME_REQUEST||request==LauncherController.FACE_REQUEST){
             controller.result(request,result,data);return;
         }

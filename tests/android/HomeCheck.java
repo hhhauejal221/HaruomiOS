@@ -17,9 +17,10 @@ import java.util.function.BooleanSupplier;
 /** Runs in a separate SDK instrumentation APK, never packaged with the launcher. */
 public final class HomeCheck extends Instrumentation {
     MainActivity a;
-    private boolean motionOnly,settingsOnly,screenshots,overlayOnly,featuresOnly,positionOnly,keyboardOnly;
+    private boolean glassOnly,motionOnly,settingsOnly,screenshots,overlayOnly,featuresOnly,positionOnly,keyboardOnly;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        glassOnly=b!=null&&"true".equals(b.getString("glass"));
         motionOnly=b!=null&&"true".equals(b.getString("motion"));
         settingsOnly=b!=null&&"true".equals(b.getString("settings"));
         screenshots=b!=null&&Boolean.parseBoolean(b.getString("screenshots"));
@@ -331,7 +332,7 @@ public final class HomeCheck extends Instrumentation {
         runOnMainSync(()->{a.onBackPressed();a.settingsPanel.search.setText("applemusic");});
         until(()->findButton(a.page,SettingsIndex.Item.MEDIA.title)!=null,"Search for Apple Music");
         runOnMainSync(()->findButton(a.page,SettingsIndex.Item.MEDIA.title).performClick());
-        until(()->a.settingsPanel.selected()==SettingsIndex.Section.ALERTS&&findButton(a.page,"Island を試す")!=null,"Music permission entry");
+        until(()->a.settingsPanel.selected()==SettingsIndex.Section.ALERTS&&findButton(a.page,SettingsIndex.Item.ISLAND_POSITION.title)!=null,"Music permission entry");
         shot(a,"Alerts054");
         for(SettingsIndex.Section section:SettingsIndex.Section.values()){
             runOnMainSync(()->a.settingsPanel.show(section));
@@ -450,12 +451,95 @@ public final class HomeCheck extends Instrumentation {
             });
         }
     }
+    private void checkGlass() throws Exception {
+        boolean wide=GestureBar.landscape(a);
+        String kx=IslandPlacement.xKey(wide),ky=IslandPlacement.yKey(wide);
+        String[] keys={kx,ky,"icons","glass","motion","island","homeWidgets","shownWidget"};
+        java.util.Map<String,?> original=a.sp.getAll();
+        HomeSlots slots=a.slots;
+        HomeWidgets shelf=a.home.widgets;
+        if(!shelf.stack.entries.isEmpty())throw new AssertionError("Use a fresh test profile");
+        try{
+            runOnMainSync(()->{
+                a.sp.edit().putInt("icons",1).putInt("glass",80).putBoolean("motion",true)
+                    .putBoolean("island",true).remove(kx).remove(ky).apply();
+                a.slots=new HomeSlots(java.util.Collections.emptyList());a.slots.add("about");
+                a.home.focusSlot(0);a.home.syncGlass();
+            });
+            LiquidGlass glass=(LiquidGlass)field(HomeView.class,a.home,"glass");
+            until(()->a.home.getWidth()>0&&a.home.hasWindowFocus()&&field(LiquidGlass.class,glass,"source")!=null,"Wallpaper texture");
+            shot(a,"GlassHome");
+            if(Build.VERSION.SDK_INT>=33&&a.home.isHardwareAccelerated()){
+                if(field(LiquidGlass.class,glass,"optics")==null)throw new AssertionError("Hardware lens failed");
+                progress("AGSL hardware lens active");
+            }
+            float x=a.home.getWidth()*.84f,y=a.home.getHeight()*.64f;
+            long t=SystemClock.uptimeMillis()-150;
+            runOnMainSync(()->{emit(a.home,0,x,y,t,t);emit(a.home,2,x*.55f,y,t,t+125);});
+            HomeSwipe swipe=(HomeSwipe)field(HomeView.class,a.home,"swipe");
+            until(()->!PageMotion.enabled(a)||swipe.position()>.25f&&swipe.position()<.6f,"Partial page drag");
+            shot(a,"GlassSwipe");
+            runOnMainSync(()->emit(a.home,3,x*.55f,y,t,SystemClock.uptimeMillis()));
+            until(()->swipe.position()==0,"Swipe cancellation settles");
+            runOnMainSync(()->{a.open("settings");a.settingsPanel.show(SettingsIndex.Section.LOOK);});
+            until(()->find(a.page,GlassPreview.class)!=null&&find(a.page,GlassPreview.class).getWidth()>0,"Live material preview");
+            shot(a,"GlassLook");
+            runOnMainSync(()->{a.showHome();a.timerEnd=SystemClock.elapsedRealtime()+180000;a.timerLeft=180;a.island.update();});
+            until(()->a.island.isShown()&&a.island.getWidth()>0&&addClear(),"Timer capsule visible");
+            runOnMainSync(()->{
+                View header=a.island.getChildAt(0);
+                long when=SystemClock.uptimeMillis()-230;
+                float dx=a.home.getWidth()*.31f,dy=a.home.getHeight()*.37f;
+                emit(header,0,18,15,when,when);emit(header,2,18+dx,15+dy,when,when+120);
+                emit(header,1,18+dx,15+dy,when,when+225);
+            });
+            until(()->a.opt(kx,0)>IslandPlacement.CENTER&&a.opt(ky,0)>0&&a.island.getY()>a.dp(60)
+                &&!findButton(a.island,"折りたたむ").isShown(),"Island drag persisted without opening");
+            runOnMainSync(()->a.island.getChildAt(0).performClick());
+            until(()->findButton(a.island,"折りたたむ").isShown()&&a.island.getX()>=0
+                &&a.island.getX()+a.island.getWidth()<=a.root.getWidth(),"Island expands inside viewport");
+            runOnMainSync(a.island::collapse);
+            shot(a,"GlassIsland");
+            runOnMainSync(a.island::resetPosition);
+            until(()->!a.sp.contains(kx)&&!a.sp.contains(ky)&&Math.abs(a.island.getTranslationX())<2,"Island reset");
+            runOnMainSync(()->{a.timerEnd=0;a.island.update();a.open("add");});
+            until(()->findButton(a.page,"＋  ウィジェットを追加・管理")!=null,"Home add menu");
+            runOnMainSync(()->findButton(a.page,"＋  ウィジェットを追加・管理").performClick());
+            until(()->"widgets".equals(a.current)&&findButton(a.page,"＋  カレンダー")!=null,"Widget picker");
+            shot(a,"GlassWidgets");
+            runOnMainSync(()->findButton(a.page,"＋  カレンダー").performClick());
+            until(()->shelf.isShown()&&shelf.getHeight()>0&&"calendar".equals(a.get("shownWidget","")),"Calendar on home");
+            runOnMainSync(()->shelf.choose("power"));
+            until(()->shelf.stack.entries.size()==2&&shelf.getChildCount()==2,"Second widget added");
+            runOnMainSync(()->shelf.getChildAt(1).performClick());
+            until(()->"calendar".equals(shelf.stack.current)&&a.slots.pages()==2,"Switcher and grid coexist");
+            shot(a,"GlassCalendar");
+            runOnMainSync(()->{shelf.stack.remove("power");shelf.stack.remove("calendar");shelf.choose("");});
+            until(()->!shelf.isShown()&&a.home.readyForInput(),"Original home restored");
+        }finally{
+            runOnMainSync(()->{
+                a.slots=slots;a.timerEnd=0;a.timerLeft=300;
+                shelf.stack.entries.clear();shelf.choose("");
+                SharedPreferences.Editor write=a.sp.edit();
+                for(String key:keys){
+                    Object old=original.get(key);
+                    if(old instanceof Integer)write.putInt(key,(Integer)old);
+                    else if(old instanceof String)write.putString(key,(String)old);
+                    else if(old instanceof Boolean)write.putBoolean(key,(Boolean)old);
+                    else write.remove(key);
+                }
+                write.apply();a.home.focusSlot(0);a.home.syncGlass();a.island.update();
+            });
+        }
+        checkMotion();
+    }
     @Override public void onStart(){
         Bundle report=new Bundle();
         try{
             Intent i=Intent.makeMainActivity(new ComponentName(getTargetContext(),MainActivity.class));
             a=(MainActivity)startActivitySync(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             until(()->a.resumed&&a.loaded&&a.home.readyForInput(),"Home and Android apps loaded");
+            if(glassOnly){checkGlass();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(motionOnly){checkMotion();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(settingsOnly){checkSettings();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(keyboardOnly){checkKeyboard();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}

@@ -14,6 +14,7 @@ import static jp.haruomi.space.MainActivity.*;
 final class HaruIsland extends LinearLayout {
     private final MainActivity home;
     private final MusicSessions media;
+    private final IslandDrag drag;
     private final LinearLayout header,copy,controls;
     private final ImageView cover;
     private final TextView name,artist,time;
@@ -25,8 +26,8 @@ final class HaruIsland extends LinearLayout {
     private final Runnable dismiss=this::collapse;
     private final Runnable previewEnd=()->{previewUntil=0;update();};
     private int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
-    HaruIsland(Context context,MainActivity a){this(context,a,a.media);}
-    HaruIsland(Context context,MainActivity a,MusicSessions source){
+    HaruIsland(Context context,MainActivity a){this(context,a,a.media,null);}
+    HaruIsland(Context context,MainActivity a,MusicSessions source,ExternalBar overlay){
         super(context);home=a;media=source;
         setOrientation(VERTICAL);setGravity(Gravity.CENTER);setVisibility(GONE);
         setPadding(dp(10),dp(2),dp(10),dp(2));setElevation(dp(3));
@@ -34,6 +35,7 @@ final class HaruIsland extends LinearLayout {
         setBackground(capsule);
         header=new LinearLayout(context);header.setGravity(Gravity.CENTER_VERTICAL);header.setMinimumHeight(dp(44));
         addView(header,MATCH,WRAP);
+        drag=new IslandDrag(this,a,overlay);header.setOnTouchListener(drag);
         cover=new ImageView(context);cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         GradientDrawable art=new GradientDrawable();art.setCornerRadius(dp(8));art.setColor(0xff2b2b2e);
         cover.setBackground(art);cover.setClipToOutline(true);header.addView(cover,dp(28),dp(28));
@@ -80,7 +82,7 @@ final class HaruIsland extends LinearLayout {
     private void expand(){
         expanded=true;update();resetDismiss();
         if(PageMotion.enabled(getContext())){
-            animate().cancel();setPivotY(0);setScaleX(.82f);setScaleY(.58f);setAlpha(.8f);
+            animate().cancel();setPivotY(getY()>getResources().getDisplayMetrics().heightPixels*.5f?getHeight():0);setScaleX(.82f);setScaleY(.58f);setAlpha(.8f);
             animate().scaleX(1).scaleY(1).alpha(1).setDuration(240).setInterpolator(new DecelerateInterpolator(2)).start();
         }
     }
@@ -89,12 +91,17 @@ final class HaruIsland extends LinearLayout {
         expanded=false;removeCallbacks(dismiss);animate().cancel();setScaleX(1);setScaleY(1);setAlpha(1);
         update();return true;
     }
+    void resetPosition(){drag.reset();preview();}
+    void moved(){
+        if(expanded)resetDismiss();
+        if(previewUntil>0)preview();
+    }
     void preview(){
         previewUntil=SystemClock.elapsedRealtime()+12000;
         removeCallbacks(previewEnd);postDelayed(previewEnd,12000);update();
     }
     @Override protected void onDetachedFromWindow(){
-        removeCallbacks(dismiss);removeCallbacks(previewEnd);previewUntil=0;super.onDetachedFromWindow();
+        drag.cancel();removeCallbacks(dismiss);removeCallbacks(previewEnd);previewUntil=0;super.onDetachedFromWindow();
     }
     private void availability(ImageButton b,String key){
         boolean ok=!remote||media.can(key);
@@ -113,7 +120,7 @@ final class HaruIsland extends LinearLayout {
         if(home!=null)home.islandSpace(visible);
         if(!visible){
             if(getVisibility()!=GONE){
-                setVisibility(GONE);expanded=false;removeCallbacks(dismiss);last="";lastArt=null;
+                drag.cancel();setVisibility(GONE);expanded=false;removeCallbacks(dismiss);last="";lastArt=null;
                 name.setText("");artist.setText("");header.setContentDescription(null);cover.setImageDrawable(null);
                 animate().cancel();setScaleX(1);setScaleY(1);setAlpha(1);
             }
@@ -127,13 +134,13 @@ final class HaruIsland extends LinearLayout {
         Bitmap art=remote?media.artwork:null;
         String key=title+"\n"+by+"\n"+countdown+expanded+playing+remote+getResources().getConfiguration().screenWidthDp;
         if(remote&&expanded){availability(prev,"prev");availability(next,"next");availability(toggle,"play");}
-        if(last.equals(key)&&art==lastArt)return;
+        if(last.equals(key)&&art==lastArt){drag.sync();return;}
         last=key;lastArt=art;setVisibility(VISIBLE);
         int wide=Math.min(dp(354),getResources().getDisplayMetrics().widthPixels-dp(24));
         setMinimumWidth(expanded?wide:0);
         name.setMaxWidth(expanded?Math.max(dp(80),wide-dp(145)):dp(162));
         name.setText(title);artist.setText(by);artist.setVisibility(expanded?VISIBLE:GONE);
-        header.setContentDescription((expanded?"開く":"Haru Island を展開")+"、"+title+"、"+by);
+        header.setContentDescription((expanded?"開く":"Haru Island を展開")+"、"+title+"、"+by+"。ドラッグで位置を変更");
         header.setPadding(0,expanded?dp(5):0,0,0);
         close.setVisibility(expanded?VISIBLE:GONE);levels.setVisibility(expanded?GONE:VISIBLE);
         levels.active=playing;levels.invalidate();
@@ -153,7 +160,7 @@ final class HaruIsland extends LinearLayout {
             availability(prev,"prev");availability(next,"next");availability(toggle,"play");
         }
         time.setVisibility(expanded&&timer&&hasMusic?VISIBLE:GONE);
-        time.setText("タイマー   "+countdown);
+        time.setText("タイマー   "+countdown);drag.sync();
     }
     private static final class Levels extends View {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);

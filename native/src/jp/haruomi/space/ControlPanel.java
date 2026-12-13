@@ -114,7 +114,7 @@ final class ControlPanel extends FrameLayout {
             key(row,"reset","端末の明るさに戻す",grey,()->{setLight(-1);light.setProgress(base*100/255);});
             row=line(56);
             key(row,"glass","ガラスアイコン切り替え",grey,()->{
-                close.run();home.num("icons",home.opt("icons",0)==1?0:1);home.showHome();
+                close.run();home.num("icons",home.opt("icons",1)==1?0:1);home.showHome();
             });
             key(row,"alarm","時計",grey,()->{close.run();home.open("clock");});
         }

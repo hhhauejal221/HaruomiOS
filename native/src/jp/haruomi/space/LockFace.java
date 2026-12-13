@@ -28,7 +28,11 @@ final class LockFace extends View {
     private final int wallID;
     private float density,w,h,startX,startY,baseLift,speed;
     private boolean committed;
-    private View backdrop;
+    private View backdrop,controlLayer;
+    private final LiquidGlass glass=new LiquidGlass();
+    private final GlassMotion reflection=new GlassMotion();
+    private final RectF glassCrop=new RectF();
+    private float controlY,controlRadius;
     private final android.view.animation.PathInterpolator settle=
         new android.view.animation.PathInterpolator(.2f,.72f,.18f,1f);
     private int pressed;
@@ -82,10 +86,17 @@ final class LockFace extends View {
                 font.put(k.charAt(0),glyph);
             }
         }catch(Exception ignored){}
+        Bitmap base=Bitmap.createBitmap(1,1,Bitmap.Config.ARGB_8888);
+        base.eraseColor(BASE);glass.source(base,null);
         if(Wallpapers.builtIn(wallID)){
             new Thread(()->{
                 Bitmap background=Wallpapers.load(a,wallID,"square.webp",preview?3:1);
-                handler.post(()->{if(!a.isDestroyed()){wall=background;if(backdrop!=null)backdrop.invalidate();else invalidate();}});
+                Bitmap texture=LiquidGlass.texture(background);
+                handler.post(()->{
+                    if(a.isDestroyed()||background==null)return;
+                    wall=background;glass.source(texture,Wallpapers.filter(wallID));
+                    if(backdrop!=null){backdrop.invalidate();syncControls();}else invalidate();
+                });
             },"LockWallpaper").start();
         }
         if(preview||design.style<LockDesign.BLACK){
@@ -152,11 +163,39 @@ final class LockFace extends View {
         };
         backdrop.setBackgroundColor(BASE);
         setBackground(null);
-        layers.addView(backdrop,-1,-1);layers.addView(this,-1,-1);
+        // Only the small lenses need new samples while swiping. Keep the clock cached.
+        controlLayer=new View(getContext()){
+            @Override protected void onDraw(Canvas canvas){
+                if(controlRadius<=0)return;
+                float scale=LockFace.this.getScaleX();
+                float dx=LockFace.this.getPivotX()*(1-scale)+LockFace.this.getPaddingLeft()*scale;
+                float dy=LockFace.this.getTranslationY()+LockFace.this.getPivotY()*(1-scale)+LockFace.this.getPaddingTop()*scale;
+                canvas.save();canvas.translate(dx,dy);canvas.scale(scale,scale);
+                drawControls(canvas,scale,dx,dy);canvas.restore();
+            }
+        };
+        controlLayer.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        layers.addView(backdrop,-1,-1);layers.addView(this,-1,-1);layers.addView(controlLayer,-1,-1);
+        animate().setUpdateListener(v->syncControls());
         return layers;
     }
+    private void syncControls(){
+        if(controlLayer!=null){controlLayer.setAlpha(getAlpha());controlLayer.invalidate();}
+    }
+    private void drawControls(Canvas c,float scale,float dx,float dy){
+        float left=0,top=0;
+        if(wall!=null){
+            float s=Math.max(getWidth()/(float)wall.getWidth(),getHeight()/(float)wall.getHeight());
+            left=(getWidth()-wall.getWidth()*s)/2;top=(getHeight()-wall.getHeight()*s)/2;
+        }
+        glassCrop.set((left-dx)/scale,(top-dy)/scale,(getWidth()-left-dx)/scale,(getHeight()-top-dy)/scale);
+        reflection.y=GlassMotion.unit(-getTranslationY()/Math.max(1,dp(80)));
+        reflection.x=reflection.y*.62f;
+        glass.begin(glassCrop,w,h,density,settings.getInt("glass",70),reflection);
+        controls(c,controlY,controlRadius);
+    }
     private void rest(){
-        setTranslationY(0);setScaleX(1);setScaleY(1);setAlpha(1);
+        setTranslationY(0);setScaleX(1);setScaleY(1);setAlpha(1);syncControls();
     }
     void reset(){
         committed=false;pressed=0;speed=0;animate().cancel();invalidate();
@@ -173,7 +212,7 @@ final class LockFace extends View {
         float lift=UnlockMotion.lift(up,distance);
         float fraction=lift/Math.max(1,distance);
         setTranslationY(-lift);setScaleX(1-.042f*fraction);setScaleY(getScaleX());
-        setAlpha(1-.34f*fraction);
+        setAlpha(1-.34f*fraction);syncControls();
     }
     void depart(Runnable finish){
         committed=true;pressed=0;animate().cancel();
@@ -274,13 +313,8 @@ final class LockFace extends View {
     }
     private void capsule(Canvas c,RectF b,boolean active){
         float r=b.height()*.5f;
-        color(WHITE);p.setShader(new LinearGradient(b.left,b.top,b.left,b.bottom,
-            active?new int[]{0xaa8a8a8f,0xaa505058,0xbb6b6b72}:new int[]{0xb34b4b50,0xc9252529,0xea1a1a1e,0xca343438},
-            null,Shader.TileMode.CLAMP));
-        c.drawRoundRect(b,r,r,p);
-        pen(WHITE,Math.max(1.15f,dp(1.1f)));p.setShader(new LinearGradient(b.left,b.top,b.right,b.bottom,
-            new int[]{0xe6ffffff,0x46ffffff,0x33ffffff,0xafffffff},null,Shader.TileMode.CLAMP));
-        c.drawRoundRect(b,r,r,p);
+        glass.draw(c,b,r,false);
+        if(active){color(0x49ffffff);c.drawRoundRect(b,r,r,p);}
     }
     private void controls(Canvas c,float y,float side){
         float x=Math.max(w*.079f,side*1.8f);
@@ -370,7 +404,10 @@ final class LockFace extends View {
             float space=bottom-origin-size*.324f;
             sphere(c,w*.5f,bottom-space*.5f,Math.min(w*.394f,space*.424f),now.get(Calendar.SECOND));
         }
-        controls(c,barY,r);c.restore();
+        controlY=barY;controlRadius=r;
+        if(controlLayer==null)drawControls(c,1,getPaddingLeft(),getPaddingTop());
+        else syncControls();
+        c.restore();
     }
     private int target(float x,float y){
         if(unlock.contains(x,y))return 1;

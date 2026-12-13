@@ -22,6 +22,9 @@ public final class SettingsCheck {
         first("dynamic island",ISLAND);
         first("時計 サイズ",CLOCK);
         first("下のバー 位置",POSITION);
+        first("island 位置",ISLAND_POSITION);
+        first("傾き",TILT);
+        first("ホーム ウィジェット",WIDGETS);
         first("ロック 件数",LOCK_ALERTS);
         if(!search("  ").isEmpty()||!search("xyz9876").isEmpty())throw new AssertionError("empty results");
         if(split(419,1)||split(751,1)||!split(752,1)||!split(900,1)||split(900,1.3f)||!split(1200,1.5f))

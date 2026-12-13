@@ -14,6 +14,7 @@ final class SettingsIndex {
     }
     enum Item {
         LAUNCHER(Section.HOME,"標準ホーム","標準ホームにする ランチャー 既定 デフォルト launcher システム"),
+        WIDGETS(Section.HOME,"ホームのウィジェット","ウィジェット追加 ウイジェット widget カレンダー バッテリー"),
         HIDDEN(Section.HOME,"非表示のアプリ","隠す 戻す 表示する 復元 かくす"),
         ANIMATION(Section.HOME,"アニメーション","ページ移動 スワイプ 滑らか 動き"),
         VIBRATE(Section.HOME,"タップの振動","バイブ 触覚 ハプティクス"),
@@ -33,9 +34,11 @@ final class SettingsIndex {
         WALL(Section.LOOK,"ホームの壁紙","背景 かべがみ"),
         PERSONAL(Section.LOOK,"自分の写真を使う","フォト 壁紙 画像 ギャラリー"),
         GLASS(Section.LOOK,"ガラスの強さ","リキグラ 透明度 リキッドグラス liquid glass"),
+        TILT(Section.LOOK,"傾きで反射を動かす","ガラス センサー リキグラ 傾ける"),
         COLOR(Section.LOOK,"アイコンの配色","ガラス モノクロ ホワイト 白黒"),
         SHAPE(Section.LOOK,"角丸のアイコン","四角 丸い 形"),
         ISLAND(Section.ALERTS,"Haru Island","dynamic island dynamicisland ダイナミックアイランド 音楽 タイマー 上のバー"),
+        ISLAND_POSITION(Section.ALERTS,"Haru Island の位置","アイランド いち 高さ 左右 上下 ドラッグ 移動"),
         MEDIA(Section.ALERTS,"Apple Music などと連携","音楽 再生 曲送り アップルミュージック apple music spotify youtube music"),
         FLOATING(Section.ALERTS,"他のアプリにも Island を表示","アイランド 音楽 上のバー"),
         NOTICES(Section.ALERTS,"通知センター","本文 アクセス 許可 ベル 通知一覧 つうち"),

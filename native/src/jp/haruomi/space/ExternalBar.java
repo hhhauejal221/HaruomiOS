@@ -26,10 +26,10 @@ final class ExternalBar {
         }
         if(island!=null){island.update();return;}
         try{
-            island=new HaruIsland(ui,null,music);island.update();
+            island=new HaruIsland(ui,null,music,this);island.update();
             int flags=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
             WindowManager.LayoutParams p=new WindowManager.LayoutParams(-2,-2,TYPE,flags,PixelFormat.TRANSLUCENT);
-            p.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;p.y=dp(5);p.setTitle("Haru Island");
+            p.gravity=Gravity.TOP|Gravity.LEFT;p.y=dp(4);p.setTitle("Haru Island");
             wm.addView(island,p);
         }catch(RuntimeException denied){remove(island);island=null;}
     }
@@ -49,7 +49,14 @@ final class ExternalBar {
         KeyguardManager guard=service.getSystemService(KeyguardManager.class);
         return guard!=null&&!guard.isKeyguardLocked()&&BarService.enabled(service)&&!LockActivity.visible;
     }
-    private BarPlacement placement(){
+    void moveIsland(HaruIsland target,int left,int top){
+        if(target!=island||wm==null||!target.isAttachedToWindow())return;
+        WindowManager.LayoutParams p=(WindowManager.LayoutParams)target.getLayoutParams();
+        if(p.x==left&&p.y==top)return;
+        p.x=left;p.y=top;
+        try{wm.updateViewLayout(target,p);}catch(RuntimeException detached){/* Service is stopping. */}
+    }
+    BarPlacement placement(){
         android.util.DisplayMetrics display=ui.getResources().getDisplayMetrics();
         int width=display.widthPixels,height=display.heightPixels;
         if(Build.VERSION.SDK_INT>=30){

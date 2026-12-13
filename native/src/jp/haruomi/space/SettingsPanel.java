@@ -274,6 +274,7 @@ final class SettingsPanel extends LinearLayout {
     }
     private void home(){
         section("よく使う設定");
+        link(WIDGETS,"追加・切り替え・削除",a.home.widgets::manage);
         link(POSITION,"左右と高さを調整",a::editBar);
         link(CLOCK,null,()->LockEditor.open(a));
         section("ホームアプリ");
@@ -357,27 +358,35 @@ final class SettingsPanel extends LinearLayout {
         LinearLayout choices=a.box(true);choices.setPadding(dp(9),0,dp(9),dp(13));
         for(int n=0;n<ICON_STYLES.length;n++){
             final int index=n;
-            TextView v=a.action(ICON_STYLES[n],a.opt("icons",0)==n?WHITE:0xff37373b,()->{
+            TextView v=a.action(ICON_STYLES[n],a.opt("icons",1)==n?WHITE:0xff37373b,()->{
                 a.num("icons",index);a.home.invalidate();refresh();
             });
-            v.setSelected(a.opt("icons",0)==n);v.setTextSize(14);v.setPadding(dp(2),dp(6),dp(2),dp(6));
+            v.setSelected(a.opt("icons",1)==n);v.setTextSize(14);v.setPadding(dp(2),dp(6),dp(2),dp(6));
             a.slotView(choices,v,WRAP);
         }
         group.addView(choices,MATCH,WRAP);
         pref(SHAPE,"square",false,null);
-        section("ドックとガラス");
-        LinearLayout strength=entry(GLASS,GLASS.title,null);
+        section("リキッドグラス");
+        LinearLayout strength=entry(GLASS,GLASS.title,"ガラスを左右に動かして試せます");
+        GlassPreview sample=new GlassPreview(a);
+        LayoutParams sampleBox=new LayoutParams(MATCH,dp(100));
+        sampleBox.setMargins(dp(15),0,dp(15),dp(3));group.addView(sample,sampleBox);
         TextView percent=a.txt(a.opt("glass",70)+"%",15,WHITE);strength.addView(percent);
-        SeekBar level=a.slider(a.opt("glass",70),v->{a.num("glass",v);percent.setText(v+"%");});
+        SeekBar level=a.slider(a.opt("glass",70),v->{a.num("glass",v);percent.setText(v+"%");sample.invalidate();a.home.invalidate();});
         level.setProgressTintList(ColorStateList.valueOf(RED));level.setThumbTintList(ColorStateList.valueOf(WHITE));
         level.setContentDescription(GLASS.title);group.addView(level,MATCH,dp(50));
+        pref(TILT,"glassTilt",true,"ホームを表示中に端末の傾きに合わせて光が動きます");
         section(WALL.title);link(PERSONAL,wallName(false),a::gallery);
         anchors.put(WALL,group);a.wallpaperChoices(false);
     }
     private void alerts(){
         section("Haru Island");
-        pref(ISLAND,"island",true,"画面上部に再生中の曲やタイマーを表示");
-        if(a.flag("island",true))link(null,"Island を試す","画面上の黒いバーをタップして展開",a.island::preview);
+        pref(ISLAND,"island",true,"再生中の曲やタイマーを表示");
+        link(ISLAND_POSITION,"黒いバーをドラッグ。縦向き・横向きで別々に保存",()->{
+            if(!a.flag("island",true)){a.notice("先に Haru Island をオンにしてください");return;}
+            a.island.preview();
+        });
+        if(a.flag("island",true))link(null,"位置を上中央に戻す","今の画面の向きだけリセット",a.island::resetPosition);
         boolean on=a.flag("mediaSessions",false),allowed=LockNotifications.allowed(a);
         toggle(MEDIA,on&&!allowed?"端末で通知へのアクセスを許可してください":"再生中の曲名と曲送りなどの操作",on,()->{
             if(on){a.sp.edit().putBoolean("mediaSessions",false).apply();BarService.stopPreview();a.refreshIsland();refresh();return;}
@@ -408,7 +417,7 @@ final class SettingsPanel extends LinearLayout {
     }
     private void system(){
         section("アプリ情報");
-        link(ABOUT,"バージョン 0.5.5",()->{a.parentPage="settings";a.about();});
+        link(ABOUT,"バージョン 0.5.6",()->{a.parentPage="settings";a.about();});
         section("端末");
         link(ANDROID,Build.MODEL+"   ·   Android "+Build.VERSION.RELEASE,()->a.launch(new Intent(Settings.ACTION_SETTINGS)));
     }

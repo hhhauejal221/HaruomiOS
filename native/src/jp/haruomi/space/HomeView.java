@@ -2,7 +2,7 @@ package jp.haruomi.space;
 
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
-import android.os.Build;
+import android.os.SystemClock;
 import android.view.*;
 import android.text.TextUtils;
 import android.text.TextPaint;
@@ -12,15 +12,22 @@ import org.json.*;
 import static jp.haruomi.space.MainActivity.*;
 
 /** Adaptive Android home surface. The wallpaper is also the optical source for the dock. */
-final class HomeView extends View {
+final class HomeView extends ViewGroup {
+    final HomeWidgets widgets;
+    private HomeGeometry layout;
+    private final RectF widgetFrame=new RectF();
     private final MainActivity a;
     private final Paint p=new Paint(3);
     private final TextPaint type=new TextPaint(3);
     private final Map<Character,int[]> alphabet=new HashMap<>();
     private final ArrayList<Hit> hits=new ArrayList<>();
     private final GestureDetector gestures;
-    private Bitmap bg,soft;
-    private BitmapShader sky;
+    private Bitmap bg;
+    private final RectF crop=new RectF();
+    private final LiquidGlass glass=new LiquidGlass();
+    private final GlassMotion light=new GlassMotion();
+    private final GlassTilt tilt;
+    private boolean active;
     private String source="";
     private ColorMatrixColorFilter grade;
     private static final int D=0xff19191a;
@@ -30,21 +37,45 @@ final class HomeView extends View {
     private Calendar now;
 
     private float w,h,u;
-    private boolean islandVisible;
-    void reserveIsland(boolean visible){
-        if(islandVisible==visible)return;
-        islandVisible=visible;invalidate();
+    private int islandInset;
+    private boolean islandCentered;
+    void reserveIsland(int inset,boolean centered){
+        if(islandInset==inset&&islandCentered==centered)return;
+        islandInset=inset;islandCentered=centered;requestLayout();invalidate();
     }
     private int pressed=-1;
     private final HomeSwipe swipe;
     int page(){return swipe.page();}
     void focusSlot(int slot){swipe.focus(slot);}
-    void stopPaging(){pressed=-1;swipe.reset();}
+    void stopPaging(){pressed=-1;swipe.reset();light.reset();}
+    void syncGlass(){
+        if(tilt==null)return;
+        active=a.resumed&&isAttachedToWindow()&&isShown()&&hasWindowFocus()&&PageMotion.enabled(a);
+        tilt.listen(active&&a.flag("glassTilt",true)&&a.opt("glass",70)>0);
+        if(!active)light.reset();
+        invalidate();
+    }
+    @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);syncGlass();}
+    @Override public void onVisibilityAggregated(boolean visible){super.onVisibilityAggregated(visible);syncGlass();}
+    @Override protected void onAttachedToWindow(){super.onAttachedToWindow();syncGlass();}
+    @Override protected void onMeasure(int ws,int hs){
+        super.onMeasure(ws,hs);
+        layout=new HomeGeometry(getMeasuredWidth(),getMeasuredHeight(),u,a.handleSpace(),islandInset,islandCentered);
+        if(widgets.getVisibility()!=GONE&&layout.fits()){
+            widgetFrame.set(layout.left,layout.start,layout.right,layout.end);
+            widgets.measure(MeasureSpec.makeMeasureSpec(layout.right-layout.left,MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(layout.end-layout.start,MeasureSpec.EXACTLY));
+        }else widgetFrame.setEmpty();
+    }
+    @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
+        if(widgetFrame.isEmpty())widgets.layout(0,0,0,0);
+        else widgets.layout(layout.left,layout.start,layout.right,layout.end);
+    }
     @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){
         super.onSizeChanged(w,h,oldW,oldH);
         if(oldW!=0&&oldW!=w)stopPaging();
     }
-    @Override protected void onDetachedFromWindow(){stopPaging();super.onDetachedFromWindow();}
+    @Override protected void onDetachedFromWindow(){active=false;tilt.listen(false);stopPaging();super.onDetachedFromWindow();}
 
     private static class Hit {
         RectF box,icon;String id;int slot;
@@ -52,7 +83,9 @@ final class HomeView extends View {
     }
     HomeView(MainActivity host){
         super(host);a=host;u=getResources().getDisplayMetrics().density;
-        swipe=new HomeSwipe(a,this);
+        swipe=new HomeSwipe(a,this);tilt=new GlassTilt(this,light);
+        setWillNotDraw(false);
+        widgets=new HomeWidgets(host);addView(widgets);
         setBackgroundColor(BG);setClickable(true);setFocusable(true);
         setContentDescription("HaruomiOS ホーム。＋でアプリ追加、ベルで通知、左右にスワイプでページ移動、上にスワイプでアプリ一覧");
         try(BufferedReader in=new BufferedReader(new InputStreamReader(a.getAssets().open("glyphs.json")))){
@@ -104,6 +137,11 @@ final class HomeView extends View {
     @Override public boolean onTouchEvent(MotionEvent e){
         int kind=e.getActionMasked();
         if(kind==MotionEvent.ACTION_DOWN){a.motion.cancelReturn();startX=e.getX();startY=e.getY();}
+        if(active){
+            boolean hold=(kind==MotionEvent.ACTION_DOWN||kind==MotionEvent.ACTION_MOVE)&&e.getPointerCount()==1;
+            light.touch(2*e.getX()/Math.max(1,getWidth())-1,2*e.getY()/Math.max(1,getHeight())-1,hold);
+            postInvalidateOnAnimation();
+        }
         if(swipe.touch(e))return true;
         float x=e.getX()-startX,y=e.getY()-startY;
         if(kind==MotionEvent.ACTION_UP||Math.max(Math.abs(x),Math.abs(y))>10*u){pressed=-1;invalidate();}
@@ -118,35 +156,25 @@ final class HomeView extends View {
     private boolean ready;
     boolean readyForInput(){return ready&&!hits.isEmpty();}
     void weatherChanged(){
+        widgets.refresh();
         if(a.resumed&&"weather".equals(a.current)&&a.weatherLabel!=null)
             a.weatherLabel.setText(Weather.description(a.sp));
     }
-    void clearBackground(){u=getResources().getDisplayMetrics().density;source="";backgroundRequest++;invalidate();}
+    void clearBackground(){u=getResources().getDisplayMetrics().density;source="";backgroundRequest++;requestLayout();invalidate();}
     private void loadBackground(int request,String file,int mode,String photo,boolean sample){
         if(a.worker.isShutdown()||request!=backgroundRequest)return;
         a.worker.execute(()->{
             Bitmap decoded=mode==4?a.photoBitmap(photo,2600):null;
             if(decoded==null)decoded=Wallpapers.load(a,mode,file,sample?2:1);
             final Bitmap wall=decoded;
-            Bitmap small=null;
-            if(wall!=null){
-                // Pre-filter once, then sample the smaller texture through the glass.
-                int m=Math.max(2,Math.round(Math.max(wall.getWidth(),wall.getHeight())/145f));
-                small=Bitmap.createScaledBitmap(wall,Math.max(1,wall.getWidth()/m),Math.max(1,wall.getHeight()/m),true);
-                wall.prepareToDraw();small.prepareToDraw();
-            }
-            final Bitmap thumbnail=small;
+            final Bitmap thumbnail=LiquidGlass.texture(wall);
+            if(wall!=null)wall.prepareToDraw();
             for(String id:new String[]{"prev","play","next","down","gallery","calc","notes","music","dot","settings","camera","history","drawer","web","todo"}){
                 a.icon(id,true);a.icon(id,false);
             }
             a.handler.post(()->{
                 if(a.isDestroyed()||request!=backgroundRequest)return;
-                bg=wall;soft=thumbnail;grade=null;sky=null;programs.clear();
-                if(bg!=null){
-                    grade=Wallpapers.filter(mode);
-                    sky=new BitmapShader(soft,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP);
-                    if(Build.VERSION.SDK_INT>=33)sky.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
-                }
+                bg=wall;grade=Wallpapers.filter(mode);glass.source(thumbnail,grade);
                 ready=true;
                 invalidate();
             });
@@ -167,9 +195,8 @@ final class HomeView extends View {
         float s=Math.max(w/bg.getWidth(),h/bg.getHeight());
         float l=(w-s*bg.getWidth())/2,t=(h-s*bg.getHeight())/2;
         rectPaint(WHITE);p.setColorFilter(grade);
-        c.drawBitmap(bg,null,new RectF(l,t,w-l,h-t),p);p.setColorFilter(null);
-        Matrix map=new Matrix();map.setRectToRect(new RectF(0,0,soft.getWidth(),soft.getHeight()),new RectF(l,t,w-l,h-t),Matrix.ScaleToFit.FILL);
-        sky.setLocalMatrix(map);
+        crop.set(l,t,w-l,h-t);
+        c.drawBitmap(bg,null,crop,p);p.setColorFilter(null);
         p.setShader(new LinearGradient(0,0,0,h,new int[]{0x39000000,0,0x43000000},new float[]{0,.41f,1},Shader.TileMode.CLAMP));
         c.drawRect(0,0,w,h,p);p.setShader(null);
         if(mode>=4)c.drawColor(0x3d000000);
@@ -196,52 +223,14 @@ final class HomeView extends View {
         Bitmap b=a.icon(id,white);if(b==null)return;rectPaint(WHITE);float r=size/2;
         c.drawBitmap(b,null,new RectF(x-r,y-r,x+r,y+r),p);
     }
-    private void glass(Canvas c,RectF box,float radius){
-        rectPaint(WHITE);
-        float f=a.opt("glass",70)/100f;
-        if(sky!=null){
-            Shader shader=sky;
-            if(Build.VERSION.SDK_INT>=33&&c.isHardwareAccelerated()&&!broken){
-                try{
-                    String key=box.toShortString()+":"+radius+":"+f;
-                    shader=programs.get(key);
-                    if(shader==null){
-                        shader=Lens.program(sky,box,radius,f);
-                        if(programs.size()>=36)programs.clear();
-                        programs.put(key,shader);
-                    }
-                }catch(RuntimeException ex){broken=true;shader=sky;}
-            }
-            p.setShader(shader);p.setColorFilter(grade);c.drawRoundRect(box,radius,radius,p);
-        }
-        p.setColorFilter(null);
-        int tint=(int)(158-108*f);
-        p.setShader(new LinearGradient(box.left,box.top,box.right,box.bottom,new int[]{
-            Color.argb(tint+15,139,139,145),Color.argb(tint,42,42,46),Color.argb(tint+12,72,72,75)},
-            new float[]{0,.43f,1},Shader.TileMode.CLAMP));c.drawRoundRect(box,radius,radius,p);
-        p.setShader(new LinearGradient(0,box.top,0,box.bottom,new int[]{0xc5ffffff,0x30ffffff,0x93ffffff},null,Shader.TileMode.CLAMP));
-        p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(Math.max(1.2f,1.4f*u));c.drawRoundRect(box,radius,radius,p);
-        rectPaint(WHITE);
-    }
-    private boolean broken;
-    private final Map<String,Shader> programs=new HashMap<>();
-    private static final class Lens{
-        static Shader program(BitmapShader source,RectF b,float r,float f){
-            android.graphics.RuntimeShader s=new android.graphics.RuntimeShader(
-                "uniform shader tex;uniform float2 origin;uniform float2 halfSize;uniform float rad;uniform float amount;"+
-                "half4 main(float2 pos){float2 v=pos-origin;float2 q=max(abs(v)-halfSize+rad,float2(0.0));"+
-                "float len=length(q);float edge=max(1.0,rad*0.48);float t=clamp((rad-len)/edge,0.0,1.0);"+
-                "float2 n=sign(v)*q/max(len,0.01);float2 uv=pos-n*edge*amount*sin(sqrt(t)*3.14159);"+
-                "half4 col=tex.eval(uv);float shine=pow(1.0-t,4.0)*(0.08+0.19*abs(n.x-n.y));"+
-                "return half4(col.rgb*0.91+shine,1.0);}");
-            s.setInputShader("tex",source);s.setFloatUniform("origin",b.centerX(),b.centerY());
-            s.setFloatUniform("halfSize",b.width()/2,b.height()/2);s.setFloatUniform("rad",r);s.setFloatUniform("amount",f*1.34f);return s;
-        }
-    }
-    private void item(Canvas c,String id,int slot,float x,float y,float d,boolean text,float cell,float offset){
+    private void item(Canvas c,String id,int slot,float x,float y,float d,boolean text,float cell){
         int index=hits.size();float r=d*.5f;
-        hits.add(new Hit(new RectF(x+offset-cell*.49f,y-r-4*u,x+offset+cell*.49f,y+r+(text?26*u:5*u)),id,slot));
-        if(slot>=0&&id.startsWith("@"))hits.get(index).icon=new RectF(x+offset-r,y-r,x+offset+r,y+r);
+        hits.add(new Hit(new RectF(x-cell*.49f,y-r-4*u,x+cell*.49f,y+r+(text?26*u:5*u)),id,slot));
+        int variant=a.opt("icons",1);
+        if(slot>=0&&id.startsWith("@")){
+            float art=variant==1?r*.76f:r;
+            hits.get(index).icon=new RectF(x-art,y-art,x+art,y+art);
+        }
         if(pressed==index)r*=.91f;
         if(id.isEmpty()){
             rectPaint(0x50000000);c.drawCircle(x,y,r*.78f,p);
@@ -251,12 +240,11 @@ final class HomeView extends View {
             return;
         }
         boolean dark=" cal calc music settings web history ".contains(" "+id+" ");
-        int variant=a.opt("icons",0);if(variant==2)dark=false;
-        if(id.startsWith("@"))variant=0;
+        if(variant==2)dark=false;
         float corner=a.flag("square",false)?r*.61f:r;
         RectF rect=new RectF(x-r,y-r,x+r,y+r);
         boolean center=id.equals("drawer");
-        if(variant==1&&!center){glass(c,rect,corner);dark=true;}
+        if(variant==1&&!center){glass.draw(c,rect,corner,true);dark=true;}
         else{
             rectPaint(center?RED:dark?D:WHITE);
             c.drawRoundRect(rect,corner,corner,p);
@@ -279,6 +267,7 @@ final class HomeView extends View {
         }else if(id.startsWith("@")){
             Drawable icon=a.pinnedIcon(id);
             if(icon!=null){
+                if(variant==1){rect.inset(r*.24f,r*.24f);corner*=.76f;}
                 int layer=c.save();Path clip=new Path();clip.addRoundRect(rect,corner,corner,Path.Direction.CW);c.clipPath(clip);
                 icon.setBounds((int)rect.left,(int)rect.top,(int)rect.right,(int)rect.bottom);icon.draw(c);c.restoreToCount(layer);
             }
@@ -293,7 +282,7 @@ final class HomeView extends View {
     }
     private void player(Canvas c,float right,float top,float width){
         float left=right-width,ph=width*.409f,middle=top+ph/2;
-        RectF box=new RectF(left,top,right,top+ph);glass(c,box,ph*.27f);
+        RectF box=new RectF(left,top,right,top+ph);glass.draw(c,box,ph*.27f,false);
         hit(a.remoteMusic()?"sessionMusic":"music",left,top,width,ph);
         float rad=ph*.376f,x=left+ph*.50f;
         rectPaint(Color.BLACK);
@@ -326,18 +315,16 @@ final class HomeView extends View {
                 return;
             }
         }
+        float position=swipe.position();
+        if(active&&light.frame(SystemClock.uptimeMillis(),position))postInvalidateOnAnimation();
+        glass.begin(crop,w,h,u,a.opt("glass",70),light);
         now=Calendar.getInstance();dow=day[now.get(Calendar.DAY_OF_WEEK)-1];
         String clock=String.format(Locale.US,"%02d:%02d",now.get(Calendar.HOUR_OF_DAY),now.get(Calendar.MINUTE));
         String date=(now.get(Calendar.MONTH)+1)+"月"+now.get(Calendar.DAY_OF_MONTH)+"日";
         // Keep the wallpaper full bleed. Lay out controls only above the handle's touch area.
-        boolean portrait=w/h<=1.1f;
-        h-=Math.max(h*.042f,Math.max(a.handleSpace(),10*u));
-        if(h<1)return;
-        float bar=Math.min(Math.max(h*.029f,18*u),31*u),side=w*.027f;
-        // Share the status row on tablets. On phones keep a separate row over the same wallpaper.
-        boolean inline=islandVisible&&w>=680*u;
-        float gap=islandVisible&&!inline?55*u:0;
-        bar=inline?Math.max(bar,28*u):bar+gap;
+        boolean portrait=layout.portrait,inline=layout.inline;
+        h=layout.height;if(h<1)return;
+        float bar=layout.bar,side=w*.027f,gap=layout.gap;
         rectPaint(RED);c.drawCircle(side+5*u,bar,3.7f*u,p);
         float brand=Math.min(105*u,w*.287f);
         matrix(c,"HARUOMI OS",side+17*u,bar-brand*.06f,brand,true);
@@ -351,64 +338,66 @@ final class HomeView extends View {
         hit("quick",bellX+22*u,gap,w-bellX-22*u,(bar-gap)*2.2f);
         bell(c,bellX,bar);hit("notices",bellX-22*u,gap,44*u,bar-gap+24*u);
         float addX=inline?w/2-157*u:w/2;
-        rectPaint(0x6e101014);c.drawCircle(addX,bar,14*u,p);
-        rectPaint(0x88ffffff);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(u);
-        c.drawCircle(addX,bar,14*u,p);
+        glass.draw(c,new RectF(addX-14*u,bar-14*u,addX+14*u,bar+14*u),14*u,false);
         rectPaint(WHITE);p.setStrokeWidth(1.9f*u);p.setStrokeCap(Paint.Cap.ROUND);
         c.drawLine(addX-6*u,bar,addX+6*u,bar,p);c.drawLine(addX,bar-6*u,addX,bar+6*u,p);
         hit("add",addX-24*u,gap,48*u,bar-gap+22*u);
-        float left=w*(portrait?.055f:.075f),ts=portrait?Math.min(w*.428f,h*.50f):Math.min(w*.32f,h*.464f);
-        float y0=Math.max((bar-gap)*2.25f+gap,h*.117f);
-        matrix(c,clock,left,y0,ts,false);
-        float fs=Math.min(u*23,Math.max(u*13,Math.min(w*.037f,h*.026f)));
-        label(c,dow,left,y0+ts*.319f+1.58f*fs,fs,RED,false,true);
-        label(c,date,left+fs*2.78f,y0+ts*.319f+1.58f*fs,fs,WHITE,false,false);
-        hit("clock",left-u*6,y0-u*6,ts+12*u,ts*.319f+2*fs+u*12);
-        float pw=portrait?Math.min(w*.408f,h*.46f):Math.min(w*.30f,h*.42f);
-        player(c,w-left,y0+.011f*h,pw);
-        float dd=portrait?Math.min(Math.min(.138f*w,.077f*h),76*u):Math.min(Math.min(.065f*w,h*.087f),78*u);
+        float widgetEnd;
+        if(!widgetFrame.isEmpty()){
+            float curve=Math.min(32*u,widgetFrame.height()*.29f);
+            glass.draw(c,widgetFrame,curve,false);
+            rectPaint(0x22000000);c.drawRoundRect(widgetFrame,curve,curve,p);
+            widgetEnd=widgetFrame.bottom+8*u;
+        }else{
+            float left=w*(portrait?.055f:.075f),ts=portrait?Math.min(w*.428f,h*.50f):Math.min(w*.32f,h*.464f);
+            float y0=layout.top;
+            matrix(c,clock,left,y0,ts,false);
+            float fs=Math.min(u*23,Math.max(u*13,Math.min(w*.037f,h*.026f)));
+            label(c,dow,left,y0+ts*.319f+1.58f*fs,fs,RED,false,true);
+            label(c,date,left+fs*2.78f,y0+ts*.319f+1.58f*fs,fs,WHITE,false,false);
+            hit("clock",left-u*6,y0-u*6,ts+12*u,ts*.319f+2*fs+u*12);
+            float pw=portrait?Math.min(w*.408f,h*.46f):Math.min(w*.30f,h*.42f);
+            player(c,w-left,y0+.011f*h,pw);
+            widgetEnd=y0+Math.max(ts*.319f+2*fs,h*.011f+pw*.409f)+8*u;
+            if(Weather.enabled(a.sp)){
+                float center=portrait?left+ts*.5f:(w+ts-pw)*.5f;
+                float width=portrait?ts:Math.max(w*.16f,w-2*left-ts-pw);
+                float font=Math.min(21*u,Math.min(fs*1.04f,width/8.5f));
+                float mid=portrait?widgetEnd+font*.68f:y0+ts*.14f;
+                Weather.draw(c,a.sp,center,mid,width,font);
+                float credit=Math.min(11*u,font*.66f);
+                label(c,"Open-Meteo",center,mid+font*.6f+credit,credit,0xccffffff,true,false);
+                hit("weather",center-width*.5f,mid-font,width,font*2.8f);
+                if(portrait)widgetEnd=mid+font*1.85f;
+            }
+        }
+        float dd=layout.icon;
         float dw=portrait?Math.min(w*.91f,dd*7.2f):Math.min(w*.62f,dd*9);
         float bottom=h,dh=dd*1.42f,cy=bottom-dh*.5f;
-        glass(c,new RectF((w-dw)/2,bottom-dh,(w+dw)/2,bottom),dh/2);
+        glass.draw(c,new RectF((w-dw)/2,bottom-dh,(w+dw)/2,bottom),dh/2,false);
         float pitch=(dw-1.59f*dd)/4;
-        for(int i=0;i<5;i++)item(c,dock[i]<0?"drawer":a.slot(dock[i]),dock[i],w/2+(i-2)*pitch,cy,dd,false,pitch,0);
-        float widgetEnd=y0+Math.max(ts*.319f+2*fs,h*.011f+pw*.409f)+8*u;
-        if(Weather.enabled(a.sp)){
-            float center=portrait?left+ts*.5f:(w+ts-pw)*.5f;
-            float width=portrait?ts:Math.max(w*.16f,w-2*left-ts-pw);
-            float font=Math.min(21*u,Math.min(fs*1.04f,width/8.5f));
-            float mid=portrait?widgetEnd+font*.68f:y0+ts*.14f;
-            Weather.draw(c,a.sp,center,mid,width,font);
-            float credit=Math.min(11*u,font*.66f);
-            label(c,"Open-Meteo",center,mid+font*.6f+credit,credit,0xccffffff,true,false);
-            hit("weather",center-width*.5f,mid-font,width,font*2.8f);
-            if(portrait)widgetEnd=mid+font*1.85f;
-        }
+        for(int i=0;i<5;i++)item(c,dock[i]<0?"drawer":a.slot(dock[i]),dock[i],w/2+(i-2)*pitch,cy,dd,false,pitch);
         HomeGrid grid=new HomeGrid(portrait,u,w,h,widgetEnd,bottom-dh);
         int count=a.slots.pages();
-        float position=swipe.position();
         float cell=Math.min(w*(portrait?.942f:.91f),portrait?580*u:1480*u)/grid.columns;
-        // Translate the canvas, keeping each glass shader's cache key in page-local coordinates.
+        // Sample the fixed wallpaper at the moving icon, in the same coordinates as hit testing.
         int start=Math.max(0,(int)Math.floor(position)),end=Math.min(count-1,(int)Math.ceil(position));
         for(int page=start;page<=end;page++){
             float offset=(page-position)*w;
-            int layer=c.save();c.translate(offset,0);
             int cells=Math.min(HomeSlots.PAGE_SIZE,a.slots.cells()-page*HomeSlots.PAGE_SIZE);
             for(int i=0;i<cells&&grid.icon>0;i++){
                 float x=w/2+(i%grid.columns-(grid.columns-1)*.5f)*cell;
                 if(x+offset+cell*.5f<0||x+offset-cell*.5f>w)continue;
                 int slot=HomeSlots.slotForCell(page*HomeSlots.PAGE_SIZE+i);
-                item(c,a.slot(slot),slot,x,grid.y(i),grid.icon,true,cell,offset);
+                item(c,a.slot(slot),slot,x+offset,grid.y(i),grid.icon,true,cell);
             }
-            c.restoreToCount(layer);
         }
         if(count>1)pageDots(c,grid.markerY,position,count);
     }
     private void bell(Canvas c,float x,float y){
+        glass.draw(c,new RectF(x-15*u,y-15*u,x+15*u,y+15*u),15*u,false);
         int save=c.save();c.translate(x,y);c.scale(u,u);
-        rectPaint(0x6e101014);c.drawCircle(0,0,15,p);
-        rectPaint(0x88ffffff);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1);c.drawCircle(0,0,15,p);
-        p.setColor(WHITE);p.setStrokeWidth(1.65f);p.setStrokeJoin(Paint.Join.ROUND);p.setStrokeCap(Paint.Cap.ROUND);
+        rectPaint(WHITE);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.65f);p.setStrokeJoin(Paint.Join.ROUND);p.setStrokeCap(Paint.Cap.ROUND);
         Path b=new Path();b.moveTo(-6.7f,4);b.quadTo(-5,2,-5,-1.7f);b.cubicTo(-5,-8.6f,5,-8.6f,5,-1.7f);
         b.quadTo(5,2,6.7f,4);b.close();c.drawPath(b,p);
         c.drawLine(-1,6.6f,1,6.6f,p);c.drawLine(0,-7,0,-8,p);
