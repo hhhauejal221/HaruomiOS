@@ -5,6 +5,10 @@ import java.util.*;
 public final class WidgetCheck {
     private static void expect(boolean yes){if(!yes)throw new AssertionError();}
     public static void main(String[] args){
+        int list=1<<8;
+        expect(NoticeCounts.listAllowed(0,list));
+        expect(NoticeCounts.listAllowed(1<<4|1<<6,list));
+        expect(!NoticeCounts.listAllowed(list,list)&&!NoticeCounts.listAllowed(list|1<<4,list));
         NoticeCounts n=new NoticeCounts(Collections.singleton("@hidden"));
         n.add("hidden",true,false,false);
         n.add("otherProfile",false,false,false);

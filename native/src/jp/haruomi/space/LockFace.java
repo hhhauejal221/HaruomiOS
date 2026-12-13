@@ -29,6 +29,7 @@ final class LockFace extends View {
     private int pressed;
     private String charge="";
     private List<String> notices=Collections.emptyList();
+    private String noticeHint="";
     private final android.text.TextPaint caption=new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final RectF chip=new RectF();
     private boolean live;
@@ -90,16 +91,22 @@ final class LockFace extends View {
     }
     void start(){Weather.start(this,settings);LockNotifications.attach(this);live=true;shownMinute=-1;handler.removeCallbacks(tick);tick.run();}
     void stop(){Weather.stop(this);LockNotifications.detach(this);live=false;handler.removeCallbacks(tick);}
+    void noticeStatus(String hint){
+        notices=Collections.emptyList();noticeHint=hint;
+        setContentDescription("HaruomiOS ロック画面。"+hint+"。上にスワイプして戻る");
+        invalidate();
+    }
     void setNotices(List<String> lines){
-        notices=lines;
+        notices=lines;noticeHint="";
         String desc="HaruomiOS ロック画面。上にスワイプして戻る";
         if(!lines.isEmpty())desc+="。"+android.text.TextUtils.join("、",lines.subList(0,Math.min(3,lines.size())));
         setContentDescription(desc);invalidate();
     }
     // Return the remaining lower boundary for the artwork.
     private float notificationArea(Canvas canvas,float space,float bottom){
-        if(notices.isEmpty()||space<dp(136))return bottom;
-        int rows=Math.min(notices.size(),space>dp(460)?3:space>dp(280)?2:1);
+        boolean hint=!noticeHint.isEmpty();
+        if((notices.isEmpty()&&!hint)||space<dp(92))return bottom;
+        int rows=hint?1:Math.min(notices.size(),space>dp(460)?3:space>dp(280)?2:1);
         float row=Math.min(dp(49),Math.max(dp(32),h*.065f));
         float width=Math.min(w*.87f,dp(422)),left=(w-width)/2;
         float first=bottom-row*rows;
@@ -110,10 +117,10 @@ final class LockFace extends View {
             chip.set(left,y-row*.44f,left+width,y+row*.44f);
             color(0xd1242429);canvas.drawRoundRect(chip,row*.42f,row*.42f,p);
             pen(0x58ffffff,Math.max(1,dp(.8f)));canvas.drawRoundRect(chip,row*.42f,row*.42f,p);
-            color(RED);canvas.drawCircle(left+row*.48f,y,row*.084f,p);
+            color(hint?0xffa1a1a8:RED);canvas.drawCircle(left+row*.48f,y,row*.084f,p);
             String extra=(j==rows-1&&notices.size()>rows)?"  ＋"+(notices.size()-rows):"";
             float usable=width-row*1.25f-caption.measureText(extra);
-            String label=android.text.TextUtils.ellipsize(notices.get(j),caption,Math.max(0,usable),android.text.TextUtils.TruncateAt.MIDDLE).toString();
+            String label=android.text.TextUtils.ellipsize(hint?noticeHint:notices.get(j),caption,Math.max(0,usable),android.text.TextUtils.TruncateAt.MIDDLE).toString();
             canvas.drawText(label+extra,left+row*.84f,y-(caption.ascent()+caption.descent())*.5f,caption);
         }
         return first-dp(5);

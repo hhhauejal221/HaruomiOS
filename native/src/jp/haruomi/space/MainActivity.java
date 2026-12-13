@@ -805,16 +805,25 @@ public class MainActivity extends Activity {
         add(action("消灯時に時計を準備する"+(wake?"　ON":"　OFF"),wake?WHITE:CARD,()->{
             sp.edit().putBoolean("wakeClock",!wake).apply();faceSettings();
         }));
-        boolean access=LockNotifications.allowed(this), alerts=access&&flag("lockAlerts",false);
-        add(action("ロック画面に通知"+(alerts?"　ON":"　OFF"),alerts?WHITE:CARD,()->{
-            if(alerts){sp.edit().putBoolean("lockAlerts",false).apply();faceSettings();return;}
-            confirm("Android の通知へのアクセスを許可すると通知の内容を読める権限が付与されます。HaruomiOS はロック画面用にアプリ名と件数だけを使い、通知本文の表示・保存・送信はしません。",()->{
+        boolean access=LockNotifications.allowed(this),requested=flag("lockAlerts",false);
+        String mode=!requested?"OFF":access?"ON":"許可待ち";
+        add(action("ロック画面に通知　"+mode,requested&&access?WHITE:CARD,()->{
+            if(requested){sp.edit().putBoolean("lockAlerts",false).apply();faceSettings();return;}
+            confirm("Android の通知へのアクセスを許可すると通知の内容を読める権限が付与されます。HaruomiOS は時計の下にアプリ名と件数だけを表示し、本文の表示・保存・送信はしません。",()->{
                 sp.edit().putBoolean("lockAlerts",true).apply();
-                if(!LockNotifications.allowed(this))notificationAccess();else faceSettings();
+                faceSettings();
+                if(!LockNotifications.allowed(this))notificationAccess();
             });
         }));
-        add(txt("通知はアプリごとにまとめます。非表示アプリの通知や本文は出しません。許可の取り消しは端末の「通知へのアクセス」から行えます。",14,MID));
-        if(access)add(button("通知へのアクセスを管理",this::notificationAccess));
+        TextView status=txt(LockNotifications.status(this),15,WHITE);
+        add(status);
+        if(requested){
+            status.postDelayed(()->{
+                if(resumed&&status.isAttachedToWindow())status.setText(LockNotifications.status(this));
+            },1300);
+        }
+        if(access||requested)add(button(access?"通知へのアクセスを管理":"通知へのアクセスを許可する",this::notificationAccess));
+        add(txt("メッセージの本文と非表示アプリの通知は表示しません。通知へのアクセスの取り消しは端末の設定で行えます。",14,MID));
         heading("STYLE");
         LinearLayout choices=box(true);
         String[] names={"Eclipse","Silver","Black"};
@@ -837,7 +846,7 @@ public class MainActivity extends Activity {
         add(txt("端末のロックと本人確認は Android が管理します。端末の制限により標準ロック画面が出る場合があります。",15,MID));
     }
     void about(){
-        screen("about");heading("HARUOMI OS    /    0.5.1");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        screen("about");heading("HARUOMI OS    /    0.5.2");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
         add(txt("ホームを上にスワイプするとアプリ一覧、下にスワイプするとコントロールセンターを開きます。",17,WHITE));
         add(txt("ホームの＋でアプリを追加します。1ページに8個まで置けて、ドックの4個は別枠です。左右にスワイプしてページを切り替え、アイコンを長押しして入れ替えや取り外しができます。",16,WHITE));
         add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));
