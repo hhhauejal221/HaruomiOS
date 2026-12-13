@@ -778,7 +778,7 @@ public class MainActivity extends Activity {
         add(txt("端末のロックと本人確認は Android が管理します。端末の制限により標準ロック画面が出る場合があります。",15,MID));
     }
     void about(){
-        screen("about");heading("HARUOMI OS    /    0.4.0");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        screen("about");heading("HARUOMI OS    /    0.4.1");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
         add(txt("ホームを上にスワイプするとアプリ一覧、下にスワイプするとコントロールセンターを開きます。",17,WHITE));
         add(txt("ホームの＋でアプリを追加します。左右にスワイプしてページを切り替え、アイコンを長押しして入れ替えや取り外しができます。",16,WHITE));
         add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));

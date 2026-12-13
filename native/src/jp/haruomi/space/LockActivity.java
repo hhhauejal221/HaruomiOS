@@ -13,6 +13,11 @@ public final class LockActivity extends Activity {
     private LockFace face;
     static boolean visible;
     private boolean full,automatic,awaiting;
+    // A system UI restart can drop the keyguard callback. Closing our artwork leaves
+    // Android's lock intact. A timeout must never open a shortcut or imply success.
+    private final Runnable handBack=()->{
+        if(awaiting&&!isFinishing()&&!isDestroyed()){awaiting=false;finish();}
+    };
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         automatic=getIntent().getBooleanExtra("wake",false);
@@ -67,6 +72,7 @@ public final class LockActivity extends Activity {
     }
     @Override protected void onDestroy(){
         visible=false;
+        if(face!=null)face.removeCallbacks(handBack);
         super.onDestroy();
     }
     private void done(String shortcut){
@@ -87,13 +93,20 @@ public final class LockActivity extends Activity {
         if(isFinishing()||isDestroyed()||awaiting||!interactive())return;
         KeyguardManager km=getSystemService(KeyguardManager.class);
         if(km==null){finish();return;}
-        if(!km.isKeyguardLocked()){done(shortcut);return;}
+        // The manually opened preview never goes over keyguard and must not wait for it.
+        if(!automatic||!km.isKeyguardLocked()){done(shortcut);return;}
         // Only Android decides whether device authentication is needed.
         awaiting=true;
+        face.postDelayed(handBack,6000);
         try{
             km.requestDismissKeyguard(this,new KeyguardManager.KeyguardDismissCallback(){
-                @Override public void onDismissSucceeded(){done(shortcut);}
-                @Override public void onDismissCancelled(){awaiting=false;face.reset();}
+                @Override public void onDismissSucceeded(){
+                    if(!awaiting)return;
+                    awaiting=false;face.removeCallbacks(handBack);done(shortcut);
+                }
+                @Override public void onDismissCancelled(){
+                    awaiting=false;face.removeCallbacks(handBack);face.reset();
+                }
                 @Override public void onDismissError(){finish();}
             });
         }catch(RuntimeException refused){finish();}
