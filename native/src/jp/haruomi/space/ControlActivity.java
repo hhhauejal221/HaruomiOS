@@ -13,7 +13,12 @@ public final class ControlActivity extends Activity {
     }
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
+        ControlGlass.blur(getWindow());
         setContentView(new ControlPanel(this,this::finish));
+    }
+    @Override public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(focused)MainActivity.applyBars(getWindow(),getSharedPreferences("haruomi",MODE_PRIVATE).getBoolean("full",true));
     }
     @Override protected void onStart(){super.onStart();visible=true;BarService.hideNow();}
     @Override protected void onStop(){

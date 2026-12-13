@@ -22,7 +22,11 @@ final class HomeView extends ViewGroup {
     private final Map<Character,int[]> alphabet=new HashMap<>();
     private final ArrayList<Hit> hits=new ArrayList<>();
     private final GestureDetector gestures;
-    private Bitmap bg;
+    private Bitmap bg,controlTexture;
+    // Share only the launcher's filtered wallpaper, never another app or a widget image.
+    Bitmap controlTexture(){return controlTexture;}
+    ColorFilter controlGrade(){return grade;}
+    void copyWallpaperCrop(RectF out){out.set(crop);}
     private final RectF crop=new RectF();
     private final LiquidGlass glass=new LiquidGlass();
     private final GlassMotion light=new GlassMotion();
@@ -174,7 +178,7 @@ final class HomeView extends ViewGroup {
             }
             a.handler.post(()->{
                 if(a.isDestroyed()||request!=backgroundRequest)return;
-                bg=wall;grade=Wallpapers.filter(mode);glass.source(thumbnail,grade);
+                bg=wall;controlTexture=thumbnail;grade=Wallpapers.filter(mode);glass.source(thumbnail,grade);
                 ready=true;
                 invalidate();
             });

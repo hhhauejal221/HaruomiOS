@@ -21,6 +21,9 @@ public final class LockActivity extends Activity {
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         automatic=getIntent().getBooleanExtra("wake",false);
+        if(automatic&&!WakeClock.claim(this,getIntent())){
+            setShowWhenLocked(false);finish();return;
+        }
         setShowWhenLocked(automatic);
         visible=true;BarService.hideNow();
         android.content.SharedPreferences prefs=getSharedPreferences("haruomi",MODE_PRIVATE);
@@ -74,8 +77,10 @@ public final class LockActivity extends Activity {
         super.onStop();
     }
     @Override protected void onDestroy(){
-        visible=false;BarService.changed();
-        if(face!=null){face.removeCallbacks(handBack);face.interrupt();}
+        if(face!=null){
+            visible=false;BarService.changed();
+            face.removeCallbacks(handBack);face.interrupt();
+        }
         super.onDestroy();
     }
     private void done(String shortcut){

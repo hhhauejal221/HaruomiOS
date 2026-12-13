@@ -294,7 +294,19 @@ final class SettingsPanel extends LinearLayout {
         link(CLOCK,LockDesign.STYLES[design.style]+"   ·   "+design.size+"％   ·   ウィジェット "+design.widgets.size()+" 個",()->LockEditor.open(a));
         link(PREVIEW,"保存したデザインを確認",a.controller::showLock);
         section("表示と操作");
-        pref(WAKE,"wakeClock",true,"次の点灯時に時計を表示します");
+        pref(WAKE,"wakeClock",true,"ホームまたは外部バーの使用中に動作します");
+        link(WAKE_HELP,"端末のアプリ情報を開く",()->a.launch(new Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+a.getPackageName()))));
+        if(a.flag("wakeClock",true)){
+            String status=WakeClock.status();
+            if(!status.isEmpty())note("前回の消灯　"+status);
+            link(null,"他のアプリの使用中",BarService.enabled(a)&&BarService.running()?
+                "外部バーを使用中":"「他のアプリでもバーを表示」で設定",()->pick(OVERLAY));
+            String make=Build.MANUFACTURER;
+            if("Xiaomi".equalsIgnoreCase(make)||"Redmi".equalsIgnoreCase(make)||"POCO".equalsIgnoreCase(make))
+                note("時計が出ない場合は、端末の「その他の権限」で「ロック画面に表示」とバックグラウンドでの画面表示を確認してください。項目名は機種により異なります。");
+        }
+        section("ショートカット");
         pref(DOUBLE,"doubleLock",true,"ホームから時計画面を開きます");
         pref(SHORTCUTS,"shortcuts",true,null);
         note("端末のロックと本人確認は Android が管理します。端末の設定によっては標準のロック画面も表示されます。");
@@ -417,7 +429,7 @@ final class SettingsPanel extends LinearLayout {
     }
     private void system(){
         section("アプリ情報");
-        link(ABOUT,"バージョン 0.5.6",()->{a.parentPage="settings";a.about();});
+        link(ABOUT,"バージョン 0.5.7",()->{a.parentPage="settings";a.about();});
         section("端末");
         link(ANDROID,Build.MODEL+"   ·   Android "+Build.VERSION.RELEASE,()->a.launch(new Intent(Settings.ACTION_SETTINGS)));
     }

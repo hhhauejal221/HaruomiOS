@@ -119,6 +119,8 @@ final class ExternalBar {
             // Open directly in the service window. No background activity launch is needed.
             ControlPanel sheet=new ControlPanel(ui,service::closePanel);
             WindowManager.LayoutParams p=new WindowManager.LayoutParams(-1,-1,TYPE,0,PixelFormat.TRANSLUCENT);
+            p.flags|=WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+            ControlGlass.blur(ui,p);
             p.setTitle("HaruomiOS - Controls");
             wm.addView(sheet,p);panel=sheet;detachIsland();remove(view);view=null;
         }catch(RuntimeException unavailable){

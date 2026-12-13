@@ -17,9 +17,12 @@ import java.util.function.BooleanSupplier;
 /** Runs in a separate SDK instrumentation APK, never packaged with the launcher. */
 public final class HomeCheck extends Instrumentation {
     MainActivity a;
-    private boolean glassOnly,motionOnly,settingsOnly,screenshots,overlayOnly,featuresOnly,positionOnly,keyboardOnly;
+    private String wakeTest;
+    private boolean controlsOnly,glassOnly,motionOnly,settingsOnly,screenshots,overlayOnly,featuresOnly,positionOnly,keyboardOnly;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        wakeTest=b==null?null:b.getString("wake");
+        controlsOnly=b!=null&&"true".equals(b.getString("controls"));
         glassOnly=b!=null&&"true".equals(b.getString("glass"));
         motionOnly=b!=null&&"true".equals(b.getString("motion"));
         settingsOnly=b!=null&&"true".equals(b.getString("settings"));
@@ -134,6 +137,116 @@ public final class HomeCheck extends Instrumentation {
         runOnMainSync(()->{a.showHome();a.open("calc");a.showHome();});
         until(()->a.home.isShown()&&field(PageMotion.class,a.motion,"outgoing")==null&&barReady(),"Fast app switch back home");
     }
+    // A dialog and its wallpaper belong to different windows. Only use this capture on a test AVD.
+    private void panelShot(String name){
+        if(!screenshots||!"ranchu".equals(Build.HARDWARE))return;
+        SystemClock.sleep(1900);
+        Bitmap bit=getUiAutomation().takeScreenshot();
+        File dir=a.getExternalFilesDir(null);
+        if(bit==null||dir==null)return;
+        try(FileOutputStream out=new FileOutputStream(new File(dir,name+".png"))){
+            bit.compress(Bitmap.CompressFormat.PNG,100,out);progress(name+" screenshot");
+        }catch(IOException error){progress("Panel screenshot unavailable");}
+        finally{bit.recycle();}
+    }
+    private void checkControls(){
+        until(this::barReady,"Handle ready");
+        runOnMainSync(this::controlsFromBar);
+        until(()->a.panel!=null&&a.panel.isShowing()&&find(a.panel.getWindow().getDecorView(),ControlPanel.class)!=null,"Dialog launched by handle");
+        ControlPanel panel=(ControlPanel)find(a.panel.getWindow().getDecorView(),ControlPanel.class);
+        ControlGlass glass=(ControlGlass)field(ControlPanel.class,panel,"material");
+        until(()->panel.getWidth()>0&&panel.isAttachedToWindow(),"Control surface attached");
+        panelShot("ControlCenter");
+        runOnMainSync(()->progress("Focus "+panel.hasWindowFocus()+", labels "+labeledIcons(panel)+", home "+a.home.isShown()
+            +", source "+(a.home.controlTexture()!=null)+", wallpaper "+field(ControlGlass.class,glass,"wallpaper")
+            +", height "+find(panel,ControlGrid.class).getHeight()));
+        until(()->labeledIcons(panel),"Every icon has a name and a hint");
+        until(()->Boolean.TRUE.equals(field(ControlGlass.class,glass,"wallpaper")),"Glass follows home wallpaper");
+        until(panel::hasWindowFocus,"Panel receives input");
+        if(Build.VERSION.SDK_INT>=30&&a.flag("full",true)){
+            until(()->panel.getRootWindowInsets()!=null
+                &&!panel.getRootWindowInsets().isVisible(WindowInsets.Type.navigationBars()),"Full-screen panel retains hidden navigation");
+        }
+        LiquidGlass lens=(LiquidGlass)field(ControlGlass.class,glass,"lens");
+        if(Build.VERSION.SDK_INT>=33&&panel.isHardwareAccelerated()&&field(LiquidGlass.class,lens,"optics")==null)
+            throw new AssertionError("Hardware control lens unavailable");
+        ControlGrid grid=(ControlGrid)find(panel,ControlGrid.class);
+        if(grid.getChildCount()!=6)throw new AssertionError("Missing row");
+        View first=grid.getChildAt(0),last=grid.getChildAt(5);
+        if(ControlGeometry.split(grid.getWidth(),a.scale)!=(first.getLeft()!=last.getLeft()))
+            throw new AssertionError("Wrong column count");
+        SeekBar brightness=(SeekBar)findButton(panel,"HaruomiOS の明るさ");
+        if(brightness==null||brightness.getWidth()<=2*a.dp(23))throw new AssertionError("Brightness not reachable");
+        float prior=a.getWindow().getAttributes().screenBrightness;
+        int[] loc=new int[2],base=new int[2];long down=SystemClock.uptimeMillis()-250;
+        runOnMainSync(()->{
+            brightness.getLocationOnScreen(loc);panel.getLocationOnScreen(base);
+            loc[0]-=base[0];loc[1]+=brightness.getHeight()/2-base[1];
+            emit(panel,0,loc[0]+brightness.getWidth()*.24f,loc[1],down,down);
+            emit(panel,2,loc[0]+brightness.getWidth()*.74f,loc[1],down,down+190);
+        });
+        until(()->brightness.isPressed()&&brightness.getProgress()>60&&a.getWindow().getAttributes().screenBrightness>.6f,
+            "Native slider follows glass thumb");
+        panelShot("ControlDrag");
+        runOnMainSync(()->{
+            emit(panel,1,loc[0]+brightness.getWidth()*.74f,loc[1],down,SystemClock.uptimeMillis());
+            findButton(panel,"端末の明るさに戻す").performClick();
+        });
+        until(()->!brightness.isPressed()&&a.getWindow().getAttributes().screenBrightness<0,"Slider release and reset");
+        runOnMainSync(()->{findButton(panel,"閉じる").performClick();a.brightness(prior);});
+        until(()->!panel.isAttachedToWindow()&&a.home.hasWindowFocus(),"Dismiss returns focus");
+        GlassTilt sensor=(GlassTilt)field(ControlGlass.class,glass,"tilt");
+        if(Boolean.TRUE.equals(field(GlassTilt.class,sensor,"listening")))throw new AssertionError("Sensor leak");
+        ActivityMonitor monitor=addMonitor(ControlActivity.class.getName(),null,false);
+        runOnMainSync(()->a.startActivity(ControlActivity.intent(a)));
+        Activity tile=waitForMonitorWithTimeout(monitor,60000);removeMonitor(monitor);
+        if(tile==null)throw new AssertionError("Quick settings surface did not open");
+        View root=tile.getWindow().getDecorView();
+        until(()->tile.hasWindowFocus()&&find(root,ControlPanel.class)!=null&&findButton(root,"アラーム")!=null,
+            "Quick settings controls with no launcher wallpaper");
+        runOnMainSync(()->findButton(root,"閉じる").performClick());
+        until(()->a.resumed&&a.home.hasWindowFocus(),"Tile closes");
+    }
+    // Driver sends a physical display-off/on cycle after "Ready for sleep".
+    // A disposable emulator is required. Do not change a user's lock or authentication settings.
+    private void checkWake(boolean serviceOnly){
+        KeyguardManager keyguard=a.getSystemService(KeyguardManager.class);
+        PowerManager power=a.getSystemService(PowerManager.class);
+        if(!"ranchu".equals(Build.HARDWARE)||keyguard.isDeviceSecure()||!a.flag("wakeClock",true))
+            throw new AssertionError("Use a fresh test AVD with swipe lock");
+        if(serviceOnly&&(!BarService.allowed(a)||a.flag("externalBar",false)))
+            throw new AssertionError("Use a fresh test AVD with overlay permission");
+        ActivityMonitor monitor=addMonitor(LockActivity.class.getName(),null,false);
+        try{
+            if(serviceOnly){
+                runOnMainSync(()->{
+                    a.sp.edit().putBoolean("externalBar",true).apply();
+                    BarService.enable(a,false);
+                });
+                until(BarService::running,"Service running");
+                runOnMainSync(()->{
+                    a.startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    a.finish();
+                });
+                until(()->a.isDestroyed()&&BarService.session()&&BarService.attached(),"Service without launcher Activity");
+            }else until(()->a.hasWindowFocus()&&!BarService.running(),"Foreground launcher alone");
+            progress("Ready for sleep");
+            LockActivity clock=(LockActivity)waitForMonitorWithTimeout(monitor,70000);
+            if(clock==null)throw new AssertionError("No clock on display cycle: "+WakeClock.status());
+            until(()->power.isInteractive()&&clock.hasWindowFocus()&&LockActivity.visible
+                 &&clock.getIntent().getBooleanExtra("wake",false)&&keyguard.isKeyguardLocked(),
+                 "Clock focused above live Android keyguard");
+            panelShot(serviceOnly?"WakeService":"WakeHome");
+            runOnMainSync(()->clock.leave("home"));
+            until(()->!keyguard.isKeyguardLocked()&&!LockActivity.visible&&clock.isDestroyed(),"Android dismissed its swipe lock");
+            SystemClock.sleep(1600);
+            if(monitor.getHits()!=1)throw new AssertionError("Duplicate wake launch");
+            progress("Only one clock, no relaunch");
+        }finally{
+            removeMonitor(monitor);
+            if(serviceOnly)runOnMainSync(()->BarService.disable(a));
+        }
+    }
     private void checkOverlay(){
         if(!BarService.allowed(a))throw new AssertionError("Grant overlay access to the test launcher on a disposable emulator first");
         boolean original=a.flag("externalBar",false);
@@ -153,6 +266,7 @@ public final class HomeCheck extends Instrumentation {
             runOnMainSync(()->find(overlay("view"),ImageButton.class).performClick());
             until(()->!a.resumed&&overlay("panel") instanceof ControlPanel&&overlay("panel").isAttachedToWindow()
                 &&labeledIcons(overlay("panel")),"Service controls without background activity start");
+            panelShot("ControlOverlay");
             runOnMainSync(()->findButton(overlay("panel"),"閉じる").performClick());
             until(()->overlay("panel")==null&&overlay("view")!=null&&overlay("view").isAttachedToWindow(),"Overlay bar restored");
             runOnMainSync(()->((ViewGroup)overlay("view")).getChildAt(0).performClick());
@@ -539,6 +653,8 @@ public final class HomeCheck extends Instrumentation {
             Intent i=Intent.makeMainActivity(new ComponentName(getTargetContext(),MainActivity.class));
             a=(MainActivity)startActivitySync(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             until(()->a.resumed&&a.loaded&&a.home.readyForInput(),"Home and Android apps loaded");
+            if(wakeTest!=null){checkWake("service".equals(wakeTest));report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
+            if(controlsOnly){checkControls();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(glassOnly){checkGlass();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(motionOnly){checkMotion();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}
             if(settingsOnly){checkSettings();report.putString("result","PASS");finish(Activity.RESULT_OK,report);return;}

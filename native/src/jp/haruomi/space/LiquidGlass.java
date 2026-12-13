@@ -41,6 +41,9 @@ final class LiquidGlass {
         amount=Math.max(0,Math.min(100,level))*.01f;light=motion;
     }
     void draw(Canvas c,RectF b,float radius,boolean flexible){
+        draw(c,b,radius,flexible,255);
+    }
+    void draw(Canvas c,RectF b,float radius,boolean flexible,int opacity){
         float cx=b.centerX(),cy=b.centerY(),r=Math.min(b.width(),b.height())*.5f;
         if(r<=0)return;
         float nx=2*cx/width-1,ny=2*cy/height-1;
@@ -51,9 +54,9 @@ final class LiquidGlass {
         float stretch=flexible?light.stretch()*amount:0;
         shape.set(b);shape.inset(-r*stretch,r*stretch*.54f);
         radius=Math.min(radius,shape.height()*.5f);
-        paint.setStyle(Paint.Style.FILL);paint.setShader(null);paint.setColor(0x29000000);
+        paint.setStyle(Paint.Style.FILL);paint.setShader(null);paint.setColor(Color.argb(opacity*41/255,0,0,0));
         shape.offset(0,density*1.8f);c.drawRoundRect(shape,radius,radius,paint);shape.offset(0,-density*1.8f);
-        paint.setColor(Color.WHITE);
+        paint.setColor(Color.WHITE);paint.setAlpha(opacity);
         if(source!=null&&!crop.isEmpty()&&Build.VERSION.SDK_INT>=33&&c.isHardwareAccelerated()&&!software){
             try{
                 if(optics==null)optics=new Optics(source);

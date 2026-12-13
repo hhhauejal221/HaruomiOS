@@ -26,6 +26,8 @@ public final class SettingsCheck {
         first("傾き",TILT);
         first("ホーム ウィジェット",WIDGETS);
         first("ロック 件数",LOCK_ALERTS);
+        first("xiaomi",WAKE_HELP);
+        first("ロック 出ない",WAKE_HELP);
         if(!search("  ").isEmpty()||!search("xyz9876").isEmpty())throw new AssertionError("empty results");
         if(split(419,1)||split(751,1)||!split(752,1)||!split(900,1)||split(900,1.3f)||!split(1200,1.5f))
             throw new AssertionError("pane widths");

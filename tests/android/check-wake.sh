@@ -6,10 +6,14 @@ case "$(adb get-serialno)" in
     *) echo "Select a test emulator with ANDROID_SERIAL." >&2; exit 2;;
 esac
 test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
-adb shell -n '
+prefix=jp.haruomi.space/.
+if [[ ${HARU_GLASS_BUILD:-0} == 1 ]]; then
+    prefix=jp.haruomi.space.glass/jp.haruomi.space.
+fi
+adb shell -n "prefix=$prefix;"'
 set -e
-home=jp.haruomi.space/.MainActivity
-clock=jp.haruomi.space/.LockActivity
+home=${prefix}MainActivity
+clock=${prefix}LockActivity
 wait_top() {
     n=0
     while [ "$n" -lt 35 ]; do
@@ -43,7 +47,7 @@ input swipe $((w/2)) $((h*3/4)) $((w/2)) $((h/4)) 350
 wait_top "$home"
 sleep 5
 wait_top "$home"
-if dumpsys activity activities | grep "Hist .*jp.haruomi.space/.LockActivity"; then
+if dumpsys activity activities | grep "Hist " | grep -F "$clock"; then
     echo "Clock activity remained on the stack"
     exit 1
 fi

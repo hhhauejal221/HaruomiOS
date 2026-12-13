@@ -25,6 +25,7 @@ public final class BarService extends Service {
         @Override public void onReceive(Context ctx,Intent i){
             off=Intent.ACTION_SCREEN_OFF.equals(i.getAction());
             if(off){testing=false;overlay.hide();}else{sync();queue(350);}
+            WakeClock.serviceDisplay(BarService.this,i.getAction());
         }
     };
     private final AppOpsManager.OnOpChangedListener ops=(op,pkg)->main.post(()->{

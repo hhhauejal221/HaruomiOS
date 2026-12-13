@@ -22,6 +22,7 @@ final class SettingsIndex {
         CLOCK(Section.LOCK,"時計とウィジェットを編集","サイズ 大きさ 色 スタイル 球体 アナログ 世界時計 電池 アラーム うぃじぇっと とけい"),
         PREVIEW(Section.LOCK,"ロック画面を開く","プレビュー"),
         WAKE(Section.LOCK,"消灯時に時計を準備する","点灯 スリープ 自動 電源"),
+        WAKE_HELP(Section.LOCK,"点灯時の表示を確認","Xiaomi HyperOS シャオミ ロック 出ない 権限 バックグラウンド"),
         LOCK_ALERTS(Section.LOCK,"ロック画面に通知","アクセス 許可 件数 つうち"),
         LOCK_WALL(Section.LOCK,"ロック画面の壁紙","背景 黒 かべがみ"),
         DOUBLE(Section.LOCK,"余白をダブルタップ","ホーム ロック ダブルタップ"),

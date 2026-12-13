@@ -240,14 +240,16 @@ public class MainActivity extends Activity {
         syncBar();home.invalidate();
     }
     void bars(){
-        boolean full=flag("full",true);syncBar();
+        syncBar();applyBars(getWindow(),flag("full",true));
+        if(Build.VERSION.SDK_INT>=30)root.requestApplyInsets();
+    }
+    static void applyBars(Window window,boolean full){
         if(Build.VERSION.SDK_INT>=30){
-            WindowInsetsController c=getWindow().getInsetsController();if(c==null)return;
+            WindowInsetsController c=window.getInsetsController();if(c==null)return;
             c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             c.hide(WindowInsets.Type.statusBars());
             if(full)c.hide(WindowInsets.Type.navigationBars());else c.show(WindowInsets.Type.navigationBars());
-            root.requestApplyInsets();
-        }else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|(full?View.SYSTEM_UI_FLAG_HIDE_NAVIGATION:0));
+        }else window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|(full?View.SYSTEM_UI_FLAG_HIDE_NAVIGATION:0));
     }
     @Override public void onWindowFocusChanged(boolean yes){
         super.onWindowFocusChanged(yes);
@@ -823,7 +825,7 @@ public class MainActivity extends Activity {
         parentPage="";settings();settingsPanel.show(SettingsIndex.Section.LOCK);
     }
     void about(){
-        screen("about");heading("HARUOMI OS    /    0.5.6");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
+        screen("about");heading("HARUOMI OS    /    0.5.7");add(txt(Build.MODEL+"    •    Android "+Build.VERSION.RELEASE,21,WHITE));
         add(txt("ホームを上にスワイプするとアプリ一覧。左上から下にスワイプすると通知、右上からはコントロールセンターを開きます。",17,WHITE));
         add(txt("ホームの＋でアプリを追加します。1ページに8個まで置けて、ドックの4個は別枠です。左右にスワイプしてページを切り替え、アイコンを長押しして入れ替えや取り外しができます。",16,WHITE));
         add(txt("このアプリの設定やメモは端末内に保存されます。アンインストールすると消えます。端末のロック方法は Android の設定で管理します。",15,MID));
