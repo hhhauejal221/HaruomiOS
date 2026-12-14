@@ -1,17 +1,23 @@
-name: Build HaruomiOS 0.6.1 APK
+name: Build HaruomiOS APK
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
-      - 'HaruomiOS-0.6.1-source.zip'
+      - 'HaruomiOS-*-source.zip'
+      - '.github/workflows/build-haruomi-061.yml'
 permissions:
   contents: read
 jobs:
-  apk:
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      version: ${{ steps.source.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -21,34 +27,99 @@ jobs:
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           "$SDK/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;34.0.0'
-      - name: Extract source
+      - name: Select latest source and validate version
+        id: source
         run: |
-          unzip -q HaruomiOS-0.6.1-source.zip -d "$RUNNER_TEMP/haru"
-          grep -q 'android:versionName="0.6.1"' "$RUNNER_TEMP/haru/HaruomiOS/native/AndroidManifest.xml"
-      - name: Test and build APK
+          python3 - <<'PY'
+          import pathlib, re, zipfile, os, xml.etree.ElementTree as ET
+          archives = []
+          for p in pathlib.Path('.').glob('HaruomiOS-*-source.zip'):
+              m = re.fullmatch(r'HaruomiOS-(\d+)\.(\d+)\.(\d+)-source\.zip', p.name)
+              if m:
+                  archives.append((tuple(map(int, m.groups())), p))
+          if not archives:
+              raise SystemExit('No versioned source archive found')
+          parts, archive = max(archives)
+          version = '.'.join(map(str, parts))
+          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'haru'
+          root.mkdir()
+          with zipfile.ZipFile(archive) as z:
+              for item in z.infolist():
+                  target = (root / item.filename).resolve()
+                  if not target.is_relative_to(root.resolve()):
+                      raise SystemExit('Unsafe ZIP path')
+              z.extractall(root)
+          manifest = root / 'HaruomiOS/native/AndroidManifest.xml'
+          attrs = ET.parse(manifest).getroot().attrib
+          ns = '{http://schemas.android.com/apk/res/android}'
+          if attrs.get(ns+'versionName') != version:
+              raise SystemExit('Manifest version does not match ZIP filename')
+          if int(attrs[ns+'versionCode']) < 19:
+              raise SystemExit('versionCode must be at least 19')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('version='+version, file=out)
+          print('Building', archive, version)
+          PY
+      - name: Test and compile preview APK
         working-directory: ${{ runner.temp }}/haru/HaruomiOS
         env:
           HARU_GLASS_BUILD: '1'
-          KEY_B64: ${{ secrets.HARU_KEY_BASE64 }}
-          KEY_PASS: ${{ secrets.HARU_PASS }}
         run: |
           bash tests/model/check.sh
-          if [[ -n "$KEY_B64" && -n "$KEY_PASS" ]]; then
-            umask 077
-            export HARU_KEY="$RUNNER_TEMP/haru-signing.p12"
-            export HARU_PASS="$KEY_PASS"
-            printf '%s' "$KEY_B64" | base64 -d > "$HARU_KEY"
-            trap 'rm -f "$HARU_KEY"' EXIT
-            keytool -list -keystore "$HARU_KEY" -storepass:env HARU_PASS -alias haru >/dev/null
-          else
-            echo "::error::Persistent signing key and password are required. Configure HARU_KEY_BASE64 and HARU_PASS in GitHub Actions secrets."
-            exit 1
-          fi
           bash build.sh
-          mkdir -p "$GITHUB_WORKSPACE/apk-output"
-          cp build/HaruomiOS.apk "$GITHUB_WORKSPACE/apk-output/HaruomiOS-0.6.1.apk"
+          test -f build/aligned.apk
+          mkdir -p "$GITHUB_WORKSPACE/unsigned"
+          cp build/aligned.apk "$GITHUB_WORKSPACE/unsigned/aligned.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: HaruomiOS-0.6.1-APK
-          path: apk-output/HaruomiOS-0.6.1.apk
+          name: unsigned-apk
+          path: unsigned/aligned.apk
+          retention-days: 1
+          if-no-files-found: error
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install signing tools
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" 'build-tools;34.0.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-apk
+          path: unsigned
+      - name: Validate and sign using fixed key
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          KEY_B64: ${{ secrets.HARU_KEY_BASE64 }}
+          HARU_PASS: ${{ secrets.HARU_PASS }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          info=$("$TOOLS/aapt" dump badging unsigned/aligned.apk)
+          printf '%s\n' "$info" | grep -F "package: name='jp.haruomi.space.glass.preview'"
+          printf '%s\n' "$info" | grep -F "versionName='$VERSION'"
+          if [[ -z "$KEY_B64" || -z "$HARU_PASS" ]]; then
+            echo "::error::Missing persistent signing secrets"
+            exit 1
+          fi
+          umask 077
+          KEY="$RUNNER_TEMP/haru-signing.p12"
+          trap 'rm -f "$KEY"' EXIT
+          printf '%s' "$KEY_B64" | base64 -d > "$KEY"
+          keytool -list -keystore "$KEY" -storepass:env HARU_PASS -alias haru >/dev/null
+          mkdir -p apk-output
+          "$TOOLS/apksigner" sign --ks "$KEY" --ks-key-alias haru --ks-pass env:HARU_PASS --out "apk-output/HaruomiOS-$VERSION.apk" unsigned/aligned.apk
+          "$TOOLS/apksigner" verify --verbose --print-certs "apk-output/HaruomiOS-$VERSION.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaruomiOS-${{ needs.build.outputs.version }}-APK
+          path: apk-output/*.apk
           if-no-files-found: error
