@@ -39,8 +39,10 @@ jobs:
             export HARU_PASS="$KEY_PASS"
             printf '%s' "$KEY_B64" | base64 -d > "$HARU_KEY"
             trap 'rm -f "$HARU_KEY"' EXIT
+            keytool -list -keystore "$HARU_KEY" -storepass:env HARU_PASS -alias haru >/dev/null
           else
-            echo "::warning::No persistent signing key configured. This is a test build; future updates may require reinstalling."
+            echo "::error::Persistent signing key and password are required. Configure HARU_KEY_BASE64 and HARU_PASS in GitHub Actions secrets."
+            exit 1
           fi
           bash build.sh
           mkdir -p "$GITHUB_WORKSPACE/apk-output"
