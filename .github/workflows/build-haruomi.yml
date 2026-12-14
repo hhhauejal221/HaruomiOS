@@ -1,0 +1,38 @@
+name: Build HaruomiOS 0.6.0 APK
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'HaruomiOS-0.6.0-source.zip'
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK components
+        run: sdkmanager 'platforms;android-35' 'build-tools;34.0.0'
+      - name: Extract source
+        run: |
+          unzip -q HaruomiOS-0.6.0-source.zip -d "$RUNNER_TEMP/haru"
+          grep -q 'android:versionName="0.6.0"' "$RUNNER_TEMP/haru/HaruomiOS/native/AndroidManifest.xml"
+      - name: Test and build preview APK
+        working-directory: ${{ runner.temp }}/haru/HaruomiOS
+        env:
+          HARU_GLASS_BUILD: '1'
+        run: |
+          bash tests/model/check.sh
+          bash build.sh
+          mkdir -p "$GITHUB_WORKSPACE/apk-output"
+          cp build/HaruomiOS.apk "$GITHUB_WORKSPACE/apk-output/HaruomiOS-0.6.0.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaruomiOS-0.6.0-APK
+          path: apk-output/HaruomiOS-0.6.0.apk
+          if-no-files-found: error
