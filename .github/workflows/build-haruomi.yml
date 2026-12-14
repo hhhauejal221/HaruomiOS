@@ -4,11 +4,12 @@ on:
   push:
     paths:
       - 'HaruomiOS-0.6.0-source.zip'
+      - '.github/workflows/build-haruomi.yml'
 permissions:
   contents: read
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -17,7 +18,10 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Install Android SDK components
-        run: sdkmanager 'platforms;android-35' 'build-tools;34.0.0'
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;34.0.0'
       - name: Extract source
         run: |
           unzip -q HaruomiOS-0.6.0-source.zip -d "$RUNNER_TEMP/haru"
