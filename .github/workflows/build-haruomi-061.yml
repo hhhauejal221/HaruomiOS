@@ -60,6 +60,28 @@ jobs:
               print('version='+version, file=out)
           print('Building', archive, version)
           PY
+      - name: Apply targeted 0.6.2.2 compile fixes
+        if: steps.source.outputs.version == '0.6.2.2'
+        working-directory: ${{ runner.temp }}/haru/HaruomiOS
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('native/src/jp/haruomi/space')
+          home = root / 'HomeView.java'
+          s = home.read_text()
+          old = 'if(animate&&strength>0&&Build.VERSION.SDK_INT>=33&&c.isHardwareAccelerated())'
+          if old not in s:
+              raise SystemExit('Unexpected HomeView source; review patch')
+          home.write_text(s.replace(old, old.replace('Build.VERSION', 'android.os.Build.VERSION'), 1))
+          settings = root / 'SettingsPanel.java'
+          s = settings.read_text()
+          import re
+          pattern = r'SeekBar level=a\.slider\(a\.opt\("glass",70\),[^\n]*\n[^\n]*level\.setProgressTintList[^\n]*\n[^\n]*level\.setContentDescription[^\n]*'
+          s, n = re.subn(pattern, lambda m: re.sub(r'\blevel\b', 'glassStrengthBar', m.group()), s, count=1)
+          if n != 1:
+              raise SystemExit('Unexpected SettingsPanel source; review patch')
+          settings.write_text(s)
+          PY
       - name: Test and compile preview APK
         working-directory: ${{ runner.temp }}/haru/HaruomiOS
         env:
