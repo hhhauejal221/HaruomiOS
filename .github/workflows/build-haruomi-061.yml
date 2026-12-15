@@ -57,11 +57,12 @@ jobs:
           if int(attrs[ns+'versionCode']) < 19:
               raise SystemExit('versionCode must be at least 19')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              print('version='+version, file=out)
+              print('source_version='+version, file=out)
+              print('version='+('0.6.3.1' if version=='0.6.3' else version), file=out)
           print('Building', archive, version)
           PY
       - name: Apply targeted 0.6.2.2 and 0.6.3 compile fixes
-        if: steps.source.outputs.version == '0.6.2.2' || steps.source.outputs.version == '0.6.3'
+        if: steps.source.outputs.source_version == '0.6.2.2' || steps.source.outputs.source_version == '0.6.3'
         working-directory: ${{ runner.temp }}/haru/HaruomiOS
         run: |
           python3 - <<'PY'
@@ -81,6 +82,136 @@ jobs:
           if n != 1:
               raise SystemExit('Unexpected SettingsPanel source; review patch')
           settings.write_text(s)
+          PY
+      - name: Apply experimental Fluid Fix 0.6.3.1
+        if: steps.source.outputs.source_version == '0.6.3'
+        working-directory: ${{ runner.temp }}/haru/HaruomiOS
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('native/src/jp/haruomi/space')
+          def edit(path, pairs):
+              s = path.read_text()
+              for old, new in pairs:
+                  if s.count(old) != 1:
+                      raise SystemExit('Unexpected source in '+str(path)+': '+old[:100])
+                  s = s.replace(old,new,1)
+              path.write_text(s)
+          edit(root/'MusicSessions.java', [
+              ('    boolean can(String key){', '''    long durationMs(){
+                  try{MediaMetadata m=current==null?null:current.getMetadata();return m==null?0:Math.max(0,m.getLong(METADATA_KEY_DURATION));}
+                  catch(RuntimeException e){return 0;}
+              }
+              long positionMs(){
+                  try{
+                      PlaybackState s=current==null?null:current.getPlaybackState();
+                      if(s==null)return 0;
+                      long pos=s.getPosition();
+                      if(s.getState()==STATE_PLAYING&&s.getLastPositionUpdateTime()>0)
+                          pos+=(long)((SystemClock.elapsedRealtime()-s.getLastPositionUpdateTime())*s.getPlaybackSpeed());
+                      return Math.max(0,Math.min(durationMs(),pos));
+                  }catch(RuntimeException e){return 0;}
+              }
+              boolean canSeek(){return active()&&durationMs()>0&&(actions&ACTION_SEEK_TO)!=0;}
+              void seekFraction(int value){
+                  if(!canSeek()||!permitted()||hidden(current))return;
+                  try{current.getTransportControls().seekTo(Math.round(durationMs()*(Math.max(0,Math.min(1000,value))/1000.0)));}
+                  catch(RuntimeException e){refresh();}
+              }
+              boolean can(String key){''')
+          ])
+          edit(root/'HaruIsland.java', [
+              ('import android.content.Context;', 'import android.content.*;\nimport android.os.BatteryManager;'),
+              ('    private long previewUntil;', '''    private long previewUntil,chargeUntil;
+              private int lastPlugged=-1,batteryPercent=-1;
+              private boolean batteryRegistered,seeking,seekRemote;
+              private String seekTitle="";
+              private final SeekBar seek;
+              private final Runnable chargeEnd=()->{chargeUntil=0;update();};
+              private final Runnable seekTick=new Runnable(){
+                  @Override public void run(){if(expanded&&isAttachedToWindow()){updateSeek();postDelayed(this,500);}}
+              };
+              private final BroadcastReceiver battery=new BroadcastReceiver(){
+                  @Override public void onReceive(Context c,Intent i){
+                      int plugged=i.getIntExtra(BatteryManager.EXTRA_PLUGGED,0);
+                      int level=i.getIntExtra(BatteryManager.EXTRA_LEVEL,-1),scale=i.getIntExtra(BatteryManager.EXTRA_SCALE,100);
+                      batteryPercent=level>=0&&scale>0?Math.round(100f*level/scale):-1;
+                      boolean started=lastPlugged==0&&plugged!=0;
+                      lastPlugged=plugged;
+                      if(started){
+                          chargeUntil=SystemClock.elapsedRealtime()+4000;
+                          removeCallbacks(chargeEnd);postDelayed(chargeEnd,4000);update();
+                          if(getVisibility()==VISIBLE&&PageMotion.enabled(getContext())){
+                              header.animate().cancel();header.setScaleX(.88f);header.setScaleY(.88f);
+                              header.animate().scaleX(1).scaleY(1).setDuration(260).start();
+                          }
+                      }else if(plugged==0&&chargeUntil!=0){chargeUntil=0;removeCallbacks(chargeEnd);update();}
+                  }
+              };'''),
+              ('        controls=new LinearLayout(context);', '''        header.setOnLongClickListener(v->{if(!expanded)expand();else resetDismiss();return true;});
+                  controls=new LinearLayout(context);'''),
+              ('        addView(controls,MATCH,dp(54));', '''        addView(controls,MATCH,dp(54));
+                  seek=new SeekBar(context);
+                  seek.setMax(1000);seek.setContentDescription("再生位置");
+                  seek.setVisibility(GONE);addView(seek,MATCH,dp(36));
+                  seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                      public void onStartTrackingTouch(SeekBar b){seeking=true;seekRemote=remote;seekTitle=remote?media.title:home==null?"":home.songName();removeCallbacks(dismiss);}
+                      public void onProgressChanged(SeekBar b,int p,boolean user){}
+                      public void onStopTrackingTouch(SeekBar b){
+                          seeking=false;
+                          String now=remote?media.title:home==null?"":home.songName();
+                          if(seekRemote==remote&&seekTitle.equals(now)){
+                              if(remote)media.seekFraction(b.getProgress());
+                              else if(home!=null&&home.prepared&&home.mp!=null)try{
+                                  home.mp.seekTo((int)(home.mp.getDuration()*(b.getProgress()/1000.0)));
+                              }catch(RuntimeException ignored){}
+                          }
+                          if(expanded)resetDismiss();
+                      }
+                  });'''),
+              ('    private void expand(){\n        expanded=true;update();resetDismiss();', '''    private void expand(){
+                  expanded=true;update();resetDismiss();
+                  removeCallbacks(seekTick);postDelayed(seekTick,500);'''),
+              ('        expanded=false;removeCallbacks(dismiss);animate().cancel();', '        expanded=false;seeking=false;removeCallbacks(seekTick);removeCallbacks(dismiss);animate().cancel();'),
+              ('    @Override protected void onDetachedFromWindow(){', '''    @Override protected void onAttachedToWindow(){
+                  super.onAttachedToWindow();
+                  if(home!=null)try{
+                      IntentFilter filter=new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+                      if(android.os.Build.VERSION.SDK_INT>=33)getContext().registerReceiver(battery,filter,Context.RECEIVER_NOT_EXPORTED);
+                      else getContext().registerReceiver(battery,filter);
+                      batteryRegistered=true;
+                  }catch(RuntimeException ignored){}
+              }
+              @Override protected void onDetachedFromWindow(){
+                  if(batteryRegistered){try{getContext().unregisterReceiver(battery);}catch(RuntimeException ignored){}batteryRegistered=false;}
+                  lastPlugged=-1;chargeUntil=0;seeking=false;removeCallbacks(chargeEnd);removeCallbacks(seekTick);'''),
+              ('    private String last="";', '''    private void updateSeek(){
+                  long duration=0,pos=0;boolean enabled=false;
+                  if(expanded&&hasMusic){
+                      if(remote){duration=media.durationMs();pos=media.positionMs();enabled=media.canSeek();}
+                      else if(home!=null&&home.prepared&&home.mp!=null)try{
+                          duration=home.mp.getDuration();pos=home.mp.getCurrentPosition();enabled=duration>0;
+                      }catch(RuntimeException ignored){}
+                  }
+                  seek.setVisibility(expanded&&hasMusic&&duration>0?VISIBLE:GONE);
+                  seek.setEnabled(enabled);
+                  if(!seeking)seek.setProgress(duration>0?(int)Math.max(0,Math.min(1000,Math.round(1000.0*pos/duration))):0);
+              }
+              private String last="";'''),
+              ('        boolean visible=(hasMusic||timer||demo)', '        boolean charging=home!=null&&chargeUntil>SystemClock.elapsedRealtime();\n        boolean visible=(hasMusic||timer||demo||charging)'),
+              ('                drag.cancel();setVisibility(GONE);expanded=false;removeCallbacks(dismiss);last="";lastArt=null;', '                drag.cancel();setVisibility(GONE);expanded=false;seeking=false;removeCallbacks(seekTick);removeCallbacks(dismiss);last="";lastArt=null;'),
+              ('        Bitmap art=remote?media.artwork:null;', '''        if(charging&&!expanded){
+                      title="充電中"+(batteryPercent>=0?"  "+batteryPercent+"%":"");
+                      by="HaruomiOS";
+                  }
+                  Bitmap art=remote&&(!charging||expanded)?media.artwork:null;
+                  updateSeek();'''),
+              ('        levels.active=playing;levels.invalidate();', '        levels.active=playing||charging;levels.invalidate();')
+          ])
+          edit(Path('native/AndroidManifest.xml'), [
+              ('android:versionCode="23" android:versionName="0.6.3"', 'android:versionCode="24" android:versionName="0.6.3.1"')
+          ])
+          Path('CHANGES-0.6.3.1.md').write_text('# 0.6.3.1 Fluid Fix (experimental)\n- Haru Island: long press to expand; home charging-start indication.\n- Haru Island: real local and Android MediaSession seek control where supported.\n- Preserve Fluid Wave, package and signing. Actual device behavior not yet verified.\n')
           PY
       - name: Test and compile preview APK
         working-directory: ${{ runner.temp }}/haru/HaruomiOS
