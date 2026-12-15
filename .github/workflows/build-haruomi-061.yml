@@ -34,9 +34,9 @@ jobs:
           import pathlib, re, zipfile, os, xml.etree.ElementTree as ET
           archives = []
           for p in pathlib.Path('.').glob('HaruomiOS-*-source.zip'):
-              m = re.fullmatch(r'HaruomiOS-(\d+)\.(\d+)\.(\d+)-source\.zip', p.name)
+              m = re.fullmatch(r'HaruomiOS-(\d+(?:\.\d+){2,3})-source\.zip', p.name)
               if m:
-                  archives.append((tuple(map(int, m.groups())), p))
+                  archives.append((tuple(map(int, m.group(1).split('.'))), p))
           if not archives:
               raise SystemExit('No versioned source archive found')
           parts, archive = max(archives)
@@ -101,7 +101,7 @@ jobs:
           HARU_PASS: ${{ secrets.HARU_PASS }}
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           TOOLS="$ANDROID_HOME/build-tools/34.0.0"
           info=$("$TOOLS/aapt" dump badging unsigned/aligned.apk)
           printf '%s\n' "$info" | grep -F "package: name='jp.haruomi.space.glass.preview'"
