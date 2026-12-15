@@ -60,8 +60,8 @@ jobs:
               print('version='+version, file=out)
           print('Building', archive, version)
           PY
-      - name: Apply targeted 0.6.2.2 compile fixes
-        if: steps.source.outputs.version == '0.6.2.2'
+      - name: Apply targeted 0.6.2.2 and 0.6.3 compile fixes
+        if: steps.source.outputs.version == '0.6.2.2' || steps.source.outputs.version == '0.6.3'
         working-directory: ${{ runner.temp }}/haru/HaruomiOS
         run: |
           python3 - <<'PY'
