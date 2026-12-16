@@ -213,6 +213,23 @@ jobs:
           ])
           Path('CHANGES-0.6.3.1.md').write_text('# 0.6.3.1 Fluid Fix (experimental)\n- Haru Island: long press to expand; home charging-start indication.\n- Haru Island: real local and Android MediaSession seek control where supported.\n- Preserve Fluid Wave, package and signing. Actual device behavior not yet verified.\n')
           PY
+      - name: Apply scoped 0.6.8 Rotation compile fix
+        if: steps.source.outputs.source_version == '0.6.8'
+        working-directory: ${{ runner.temp }}/haru/HaruomiOS
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('native/src/jp/haruomi/space/SettingsPanel.java')
+          s = p.read_text()
+          old = 'pref(ROTATION,"fluidRotation",'
+          new = 'pref(SettingsIndex.Item.ROTATION,"fluidRotation",'
+          if s.count(old) == 1 and new not in s:
+              p.write_text(s.replace(old, new, 1))
+          elif s.count(old) == 0 and s.count(new) == 1:
+              print('Rotation fix already present')
+          else:
+              raise SystemExit('Unexpected Rotation source; review patch')
+          PY
       - name: Test and compile preview APK
         working-directory: ${{ runner.temp }}/haru/HaruomiOS
         env:
